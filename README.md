@@ -1,0 +1,94 @@
+# Documentação de Uso — `script_restore_linux.bash`
+
+Guia rápido para restauração semiautomatizada de bancos de dados **IBM DB2** de teste utilizando o script `script_restore_linux.bash`.
+
+---
+
+## 1. Ferramentas Necessárias (Acesso com Chave `.ppk`)
+
+Para acessar o servidor Linux e transferir os arquivos de backup utilizando sua chave privada `.ppk`:
+
+* **PuTTY** — Acesso SSH ao terminal do servidor.
+  * Em *Connection > SSH > Auth > Credentials*, selecione o arquivo `.ppk` em *Private key file for authentication*.
+  * Conecte com o usuário do servidor (ex.: `ubuntu`) e, em seguida, alterne para o usuário da instância DB2:
+    ```bash
+    su db2inst1
+    ```
+* **WinSCP** — Transferência de arquivos (upload do backup `.001`) e edição do `redirect.clt` (se preferir editar pelo Windows).
+  * Na tela de login, acesse *Advanced > SSH > Authentication* e selecione o mesmo arquivo `.ppk` em *Private key file*.
+  * Conecte com o usuário `ubuntu` (o script ajusta temporariamente a permissão da pasta para esse usuário enviar o backup).
+
+---
+
+## 2. Pré-requisitos no Servidor
+
+* O script esta localizado em `/db2/scripts/` (deve ser executado como usuário `db2inst1`).
+* Diretório base configurado no script: `/db2/DATABASES01`.
+* Arquivo de backup no padrão DB2 (`*.0.*.001`) pronto para envio via WinSCP.
+
+---
+
+## 3. Passo a Passo de Execução
+
+1. **Acesse o servidor via PuTTY** com a chave `.ppk` e mude para o usuário `db2inst1`.
+2. **Execute o script**:
+   ```bash
+      bash /db2/scripts/script_restore.sh
+   ```
+3. **Informe o nome do banco de teste**:
+   * Digite até **8 caracteres** (`A-Z`, `0-9`, `_`). O script converte automaticamente para maiúsculas.
+   * Caso a pasta `/db2/DATABASES01/<BANCO>` já exista, confirme `[s/N]` se deseja apagá-la e recriá-la.
+   * O script criará automaticamente a estrutura de pastas (`LOGS/LOG_ROTATE` e `DMS/DEFAULT01` a `DEFAULT04`).
+4. **Envie o backup pelo WinSCP**:
+   * Quando o script pausar exibindo o caminho de destino (`/db2/DATABASES01/<BANCO>`), faça o upload do arquivo `.001` via **WinSCP** na pasta onde o banco será restaurado.
+   * Aguarde a conclusão total da transferência (sem arquivos `.filepart`) e responda `s` no PuTTY.
+5. **Validação automática, geração e ajuste do `redirect.clt`**:
+   * O script valida o backup com `db2ckbkp -h` (saída salva em `/tmp/ckbkp_<BANCO>.out`), identifica se o backup é **ONLINE** (`LOGS/LOG_EXTRACT`) ou **OFFLINE** (`LOG_ARCHIVE`) e gera o arquivo `redirect.clt` na pasta do banco.
+   * Em seguida, o próprio script ajusta o `redirect.clt` automaticamente via `awk` gravando em `redirect.clt.tmp` e substituindo o arquivo original com `mv` (mantendo apenas o `redirect.clt` final na pasta):
+     * Descomenta e aponta os caminhos `ON` do `RESTORE DATABASE` para `/db2/DATABASES01/<BANCO>/DMS/DEFAULT04..01`.
+     * Descomenta e aponta `LOGTARGET` para `/db2/DATABASES01/<BANCO>/LOGS/LOG_EXTRACT/` (apenas em backups **ONLINE**).
+     * Descomenta e aponta `NEWLOGPATH` para `/db2/DATABASES01/<BANCO>/LOGS/LOG_ROTATE/`.
+     * Descomenta o bloco `SET STOGROUP PATHS` e aponta os caminhos para `/db2/DATABASES01/<BANCO>/DMS/DEFAULT04..01`.
+6. **Conferência (modo interativo) e execução do restore**:
+   * No modo interativo, o script pausa na pergunta `>> Redirect ajustado automaticamente. Seguir com a restauração? [s/N]` caso você queira conferir ou editar `/db2/DATABASES01/<BANCO>/redirect.clt` antes de continuar; pressione `s` para iniciar o restore.
+   * *Em caso de erro (`RC >= 4`)*: o script limpa o estado pendente (`restore abort` e `drop db`) e permite ajustar o `redirect.clt` e tentar novamente (no modo `--yes`, encerra retornando o código de erro).
+7. **Finalização automática**:
+   * Concluído o restore (`RC < 4`), o script executa o `rollforward` apenas quando o backup é **ONLINE** (em backups **OFFLINE**, essa etapa é ignorada), desativa o arquivamento de logs (`LOGARCHMETH1/2` e `LOGARCHCOMPR1/2` para `OFF`) e reduz os parâmetros de memória do banco para valores mínimos de teste.
+
+---
+
+## 4. Execução por Parâmetros (Modo Não-Interativo / Staging em `/db2/uploads`)
+
+O script também pode ser executado passando todas as informações por argumento (útil para automação ou integração com backend), mantendo o diretório `/db2/uploads` como área de staging para os arquivos `.001`.
+
+### Opções disponíveis
+
+| Parâmetro | Descrição |
+| :--- | :--- |
+| `-d`, `--db <NOME>` | Nome do banco de destino (até 8 caracteres: `A-Z`, `0-9`, `_`). |
+| `-b`, `--backup <CAMINHO>` | Caminho completo do arquivo `.001` em `/db2/uploads`. |
+| `-y`, `--yes` | Modo não-interativo (recria a pasta do banco se existir e não pausa aguardando confirmação). |
+| `--generate-only` | Encerra após gerar o `redirect.clt`, permitindo edição antes do restore. |
+| `-h`, `--help` | Exibe a ajuda dos parâmetros. |
+
+### Exemplos (usando backup `MUNIAO` em `/db2/uploads`)
+
+* **Execução direta (sem pausa para editar o `redirect.clt`):**
+  ```bash
+  bash /db2/scripts/script_restore.sh --db MUNIAO --backup /db2/uploads/MUNIAO.0.db2inst1.DBPART000.YYYYMMDDHHMMSS.001 --yes
+  ```
+* **Gerar apenas o `redirect.clt` para revisão antes do restore:**
+  ```bash
+  bash /db2/scripts/script_restore.sh --db MUNIAO --backup /db2/uploads/MUNIAO.0.db2inst1.DBPART000.YYYYMMDDHHMMSS.001 --yes --generate-only
+  ```
+
+> [!IMPORTANT]
+> * `--backup` deve apontar para o **arquivo `.001`** (não apenas para a pasta `/db2/uploads`). O script extrai o nome original do banco automaticamente a partir do trecho antes do primeiro ponto (`.`) no nome do arquivo.
+> * Mantenha o `.001` fora de `/db2/DATABASES01/<BANCO>` ao usar `--yes`, pois o script remove e recria a pasta de destino antes de iniciar o restore.
+
+---
+
+## 5. Logs e Controle de Concorrência
+
+* **Log completo por execução**: toda a saída do script é gravada em `/db2/scripts/logs/restore_<BANCO>_<DATA_HORA>.log` (com fallback para `/tmp` caso a pasta de logs não tenha permissão de escrita).
+* **Trava de concorrência (`flock`)**: o script cria um bloqueio em `/tmp/restore_db2_<BANCO>.lock` para impedir que duas restaurações simultâneas rodem para o mesmo banco.
