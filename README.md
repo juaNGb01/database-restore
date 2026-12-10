@@ -92,3 +92,13 @@ O script também pode ser executado passando todas as informações por argument
 
 * **Log completo por execução**: toda a saída do script é gravada em `/db2/scripts/logs/restore_<BANCO>_<DATA_HORA>.log` (com fallback para `/tmp` caso a pasta de logs não tenha permissão de escrita).
 * **Trava de concorrência (`flock`)**: o script cria um bloqueio em `/tmp/restore_db2_<BANCO>.lock` para impedir que duas restaurações simultâneas rodem para o mesmo banco.
+
+---
+
+## 6. Segurança e Endurecimento do Host (Fase 1)
+
+* **Lista de bancos protegidos**: antes de remover qualquer diretório, o script verifica se o nome informado está bloqueado na lista padrão (`SAMPLE`, `TOOLSDB`, `ADMIN`, `SYSIBM`, `PROD`) ou em `/db2/scripts/protected_dbs.conf` (modelo em `infra/protected_dbs.conf.example`).
+* **Validação contra *path traversal***: quando `--backup` é informado, o script resolve o caminho real (`readlink -f`) e valida que o arquivo está estritamente dentro de `/db2/uploads/` e termina em `.001` antes de tocar em `/db2/DATABASES01/<BANCO>`.
+* **Provisionamento no servidor Linux (`infra/`)**:
+  * `infra/setup_host_security.sh`: cria o usuário sem shell `restoreapi` e o grupo `db2restore`, aplica permissões `750` em `/db2/scripts` e `2770` em `/db2/uploads`, e instala `/etc/sudoers.d/restore_db2` validando com `visudo -cf`.
+  * `infra/sudoers_restore_db2`: regra de menor privilégio permitindo que `restoreapi` execute apenas o script de restore como `db2inst1`.

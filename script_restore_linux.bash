@@ -3,12 +3,39 @@
 # Rodar de /db2/scripts como db2inst1 (modo interativo ou via parâmetros CLI)
 
 BASE="/db2/DATABASES01"
+STAGING_DIR="/db2/uploads"
 DEFAULT_LOG_DIR="/db2/scripts/logs"
+PROTECTED_DBS_FILE="/db2/scripts/protected_dbs.conf"
+DEFAULT_PROTECTED_DBS=("SAMPLE" "TOOLSDB" "ADMIN" "SYSIBM" "PROD")
 
 NEW_DB=""
 BACKUP_ARG=""
 NON_INTERACTIVE=0
 GENERATE_ONLY=0
+
+is_protected_db() {
+  local candidate="$1"
+  local item line
+
+  for item in "${DEFAULT_PROTECTED_DBS[@]}"; do
+    if [ "$candidate" = "$item" ]; then
+      return 0
+    fi
+  done
+
+  if [ -r "$PROTECTED_DBS_FILE" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%%#*}"
+      line="$(printf '%s' "$line" | tr -d '[:space:]')"
+      line="${line^^}"
+      if [ -n "$line" ] && [ "$candidate" = "$line" ]; then
+        return 0
+      fi
+    done < "$PROTECTED_DBS_FILE"
+  fi
+
+  return 1
+}
 
 usage() {
   cat <<EOF
@@ -68,6 +95,35 @@ fi
 NEW_DB="${NEW_DB^^}"
 [[ "$NEW_DB" =~ ^[A-Z0-9_]{1,8}$ ]] || { echo "Nome inválido (use A-Z, 0-9, _)."; exit 1; }
 
+if is_protected_db "$NEW_DB"; then
+  echo "ERRO: O banco '$NEW_DB' está na lista de bancos protegidos e não pode ser sobrescrito."
+  exit 1
+fi
+
+# Valida previamente --backup antes de remover qualquer diretório de destino
+RESOLVED_BKP=""
+if [ -n "$BACKUP_ARG" ]; then
+  RESOLVED_STAGING="$(readlink -f -- "$STAGING_DIR" 2>/dev/null || printf '%s' "$STAGING_DIR")"
+  RESOLVED_BKP="$(readlink -f -- "$BACKUP_ARG" 2>/dev/null || true)"
+
+  [ -n "$RESOLVED_BKP" ] && [ -f "$RESOLVED_BKP" ] || {
+    echo "ERRO: Backup informado não encontrado: $BACKUP_ARG"
+    exit 1
+  }
+  [[ "$RESOLVED_BKP" == "$RESOLVED_STAGING"/* ]] || {
+    echo "ERRO: O arquivo de backup deve estar dentro de $RESOLVED_STAGING (recebido: $RESOLVED_BKP)."
+    exit 1
+  }
+  [[ "$RESOLVED_BKP" == *.001 ]] || {
+    echo "ERRO: O arquivo de backup deve ter extensão .001 (recebido: $RESOLVED_BKP)."
+    exit 1
+  }
+  if ls "$(dirname "$RESOLVED_BKP")"/*.filepart >/dev/null 2>&1; then
+    echo "ERRO: Existe arquivo .filepart incompleto em $(dirname "$RESOLVED_BKP")."
+    exit 1
+  fi
+fi
+
 # Trava de concorrência para evitar duas restaurações simultâneas no mesmo banco
 if command -v flock >/dev/null 2>&1; then
   LOCK_FILE="/tmp/restore_db2_${NEW_DB}.lock"
@@ -108,14 +164,9 @@ for i in {01..04}; do
   mkdir -p "$DB_DIR_DMS${i}" || exit 1
 done
 
-# 2. Recebe backup (via --backup ou upload WinSCP)
-if [ -n "$BACKUP_ARG" ]; then
-  [ -f "$BACKUP_ARG" ] || { echo "ERRO: Backup informado não encontrado: $BACKUP_ARG"; exit 1; }
-  if ls "$(dirname "$BACKUP_ARG")"/*.filepart >/dev/null 2>&1; then
-    echo "ERRO: Existe arquivo .filepart incompleto em $(dirname "$BACKUP_ARG")."
-    exit 1
-  fi
-  BKP_FILE="$BACKUP_ARG"
+# 2. Recebe backup (via --backup já validado ou upload WinSCP)
+if [ -n "$RESOLVED_BKP" ]; then
+  BKP_FILE="$RESOLVED_BKP"
 else
   if [ "$NON_INTERACTIVE" -eq 0 ]; then
     # Libera escrita para o WinSCP (usuário ubuntu)

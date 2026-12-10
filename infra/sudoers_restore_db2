@@ -1,0 +1,10 @@
+# /etc/sudoers.d/restore_db2 (permissão obrigatória: 0440, owner root:root)
+# Permite que o usuário da API (restoreapi) execute APENAS o script de restore
+# como db2inst1, sem acesso a shell interativo ou outros comandos.
+#
+# Ajuste o nome do arquivo abaixo se no servidor ele estiver apenas como
+# script_restore.sh OU script_restore_linux.bash (mantenha somente o usado).
+
+Defaults:restoreapi !requiretty
+restoreapi ALL=(db2inst1) NOPASSWD: /db2/scripts/script_restore.sh *
+restoreapi ALL=(db2inst1) NOPASSWD: /db2/scripts/script_restore_linux.bash *
