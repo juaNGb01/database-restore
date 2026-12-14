@@ -78,11 +78,11 @@ O script também pode ser executado passando todas as informações por argument
 
 * **Execução direta (sem pausa para editar o `redirect.clt`):**
   ```bash
-  bash /db2/scripts/script_restore.sh --db MUNIAO --backup /db2/uploads/MUNIAO.0.db2inst1.DBPART000.YYYYMMDDHHMMSS.001 --yes
+  bash /db2/scripts/script_restore.sh --db MUNIAO --backup /db2/uploads/<NOME BANCO>.0.db2inst1.DBPART000.YYYYMMDDHHMMSS.001 --yes
   ```
 * **Gerar apenas o `redirect.clt` para revisão antes do restore:**
   ```bash
-  bash /db2/scripts/script_restore.sh --db MUNIAO --backup /db2/uploads/MUNIAO.0.db2inst1.DBPART000.YYYYMMDDHHMMSS.001 --yes --generate-only
+  bash /db2/scripts/script_restore.sh --db MUNIAO --backup /db2/uploads/<NOME BANCO>.0.db2inst1.DBPART000.YYYYMMDDHHMMSS.001 --yes --generate-only
   ```
 
 > [!IMPORTANT]
