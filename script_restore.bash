@@ -40,16 +40,16 @@ is_protected_db() {
 
 usage() {
   cat <<EOF
-Uso: $0 [opções]
+Uso: $0 [opcoes]
 
-Sem opções, executa em modo interativo (terminal/PuTTY + WinSCP).
+Sem opcoes, executa em modo interativo (terminal/PuTTY + WinSCP).
 
-Opções:
-  -d, --db <NOME>        Nome do banco de teste (até 8 caracteres: A-Z, 0-9, _)
-  -b, --backup <CAMINHO> Caminho completo do arquivo de backup (.001) já transferido
-  -y, --yes              Modo não-interativo (confirma prompts automaticamente)
-      --generate-only    Para após gerar o redirect.clt (útil para ajuste externo)
-      --keep-backup      Mantém o arquivo .001 na área de staging após o restore
+Opcoes:
+  -d, --db <NOME>        Nome do banco de teste (ate 8 caracteres: A-Z, 0-9, _)
+  -b, --backup <CAMINHO> Caminho completo do arquivo de backup (.001) ja transferido
+  -y, --yes              Modo nao-interativo (confirma prompts automaticamente)
+      --generate-only    Para apos gerar o redirect.clt (util para ajuste externo)
+      --keep-backup      Mantem o arquivo .001 na area de staging apos o restore
   -h, --help             Exibe esta ajuda
 EOF
 }
@@ -83,7 +83,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "ERRO: Opção desconhecida: $1"
+      echo "ERRO: Opcao desconhecida: $1"
       usage
       exit 1
       ;;
@@ -92,17 +92,17 @@ done
 
 if [ -z "$NEW_DB" ]; then
   if [ "$NON_INTERACTIVE" -eq 1 ]; then
-    echo "ERRO: Informe --db <NOME> no modo não-interativo."
+    echo "ERRO: Informe --db <NOME> no modo nao-interativo."
     exit 1
   fi
-  read -rp "Nome da pasta/banco de teste (até 8 caracteres): " NEW_DB
+  read -rp "Nome da pasta/banco de teste (ate 8 caracteres): " NEW_DB
 fi
 
 NEW_DB="${NEW_DB^^}"
-[[ "$NEW_DB" =~ ^[A-Z0-9_]{1,8}$ ]] || { echo "Nome inválido (use A-Z, 0-9, _)."; exit 1; }
+[[ "$NEW_DB" =~ ^[A-Z0-9_]{1,8}$ ]] || { echo "Nome invalido (use A-Z, 0-9, _)."; exit 1; }
 
 if is_protected_db "$NEW_DB"; then
-  echo "ERRO: O banco '$NEW_DB' está na lista de bancos protegidos e não pode ser sobrescrito."
+  echo "ERRO: O banco '$NEW_DB' esta na lista de bancos protegidos e nao pode ser sobrescrito."
   exit 1
 fi
 
@@ -114,7 +114,7 @@ validate_staging_backup() {
   resolved_bkp="$(readlink -f -- "$candidate" 2>/dev/null || true)"
 
   [ -n "$resolved_bkp" ] && [ -f "$resolved_bkp" ] || {
-    echo "ERRO: Backup informado não encontrado: $candidate"
+    echo "ERRO: Backup informado nao encontrado: $candidate"
     return 1
   }
   [[ "$resolved_bkp" == "$resolved_staging"/* ]] || {
@@ -122,7 +122,7 @@ validate_staging_backup() {
     return 1
   }
   [[ "$resolved_bkp" == *.001 ]] || {
-    echo "ERRO: O arquivo de backup deve ter extensão .001 (recebido: $resolved_bkp)."
+    echo "ERRO: O arquivo de backup deve ter extensao .001 (recebido: $resolved_bkp)."
     return 1
   }
   if ls "$(dirname "$resolved_bkp")"/*.filepart >/dev/null 2>&1; then
@@ -139,7 +139,7 @@ RESOLVED_BKP=""
 if [ -n "$BACKUP_ARG" ]; then
   validate_staging_backup "$BACKUP_ARG" || exit 1
 elif [ "$NON_INTERACTIVE" -eq 1 ]; then
-  echo "ERRO: Informe --backup <CAMINHO> no modo não-interativo."
+  echo "ERRO: Informe --backup <CAMINHO> no modo nao-interativo."
   exit 1
 fi
 
@@ -147,7 +147,7 @@ fi
 if command -v flock >/dev/null 2>&1; then
   LOCK_FILE="/tmp/restore_db2_${NEW_DB}.lock"
   exec 200>"$LOCK_FILE"
-  flock -n 200 || { echo "ERRO: Já existe uma restauração em andamento para $NEW_DB (lock: $LOCK_FILE)."; exit 1; }
+  flock -n 200 || { echo "ERRO: Ja existe uma restauracao em andamento para $NEW_DB (lock: $LOCK_FILE)."; exit 1; }
 fi
 
 # Log completo por execução
@@ -157,7 +157,7 @@ if ! mkdir -p "$LOG_DIR" 2>/dev/null || [ ! -w "$LOG_DIR" ]; then
 fi
 LOG_FILE="$LOG_DIR/restore_${NEW_DB}_$(date +%Y%m%d_%H%M%S).log"
 exec > >(tee -a "$LOG_FILE") 2>&1
-echo "Log da execução: $LOG_FILE"
+echo "Log da execucao: $LOG_FILE"
 
 # Variáveis com diretórios
 DB_DIR="$BASE/$NEW_DB"
@@ -171,9 +171,9 @@ if [ -n "$RESOLVED_BKP" ]; then
   BKP_FILE="$RESOLVED_BKP"
 else
   echo "------------------------------------------------------------------"
-  echo "Envie o backup (.001) pelo WinSCP para a área de staging: $STAGING_DIR"
+  echo "Envie o backup (.001) pelo WinSCP para a area de staging: $STAGING_DIR"
   echo "------------------------------------------------------------------"
-  read -rp ">> Transferência CONCLUÍDA (ou arquivo já disponível em $STAGING_DIR)? [s/N] " r
+  read -rp ">> Transferencia CONCLUIDA (ou arquivo ja disponivel em $STAGING_DIR)? [s/N] " r
   [[ "$r" =~ ^[sS]$ ]] || { echo "Abortado."; exit 0; }
 
   if ls "$STAGING_DIR"/*.filepart >/dev/null 2>&1; then
@@ -193,10 +193,10 @@ else
     for idx in "${!STAGING_FILES[@]}"; do
       printf "  [%d] %s\n" "$((idx + 1))" "$(basename "${STAGING_FILES[$idx]}")"
     done
-    read -rp ">> Selecione o número do backup [1]: " BKP_CHOICE
+    read -rp ">> Selecione o numero do backup [1]: " BKP_CHOICE
     BKP_CHOICE="${BKP_CHOICE:-1}"
     if ! [[ "$BKP_CHOICE" =~ ^[0-9]+$ ]] || [ "$BKP_CHOICE" -lt 1 ] || [ "$BKP_CHOICE" -gt "${#STAGING_FILES[@]}" ]; then
-      echo "ERRO: Seleção inválida."
+      echo "ERRO: Selecao invalida."
       exit 1
     fi
     SELECTED_BKP="${STAGING_FILES[$((BKP_CHOICE - 1))]}"
@@ -214,7 +214,7 @@ BKP_SRC_DIR=$(dirname "$BKP_FILE")
 # 2. Remove pasta de teste anterior (se existir) e cria a estrutura
 if [ -d "$DB_DIR" ]; then
   if [ "$NON_INTERACTIVE" -eq 1 ]; then
-    echo ">> Pasta $DB_DIR já existe. Removendo (modo não-interativo)..."
+    echo ">> Pasta $DB_DIR ja existe. Removendo (modo nao-interativo)..."
   else
     read -rp ">> Pasta $DB_DIR ja existe. Apagar e recriar? [s/N] " r
     [[ "$r" =~ ^[sS]$ ]] || { echo "Abortado."; exit 0; }
@@ -247,7 +247,7 @@ elif [ "$BKP_MODE_CODE" = "0" ]; then
   echo "BACKUP MODE: OFFLINE"
   mkdir -p "$DB_DIR_LOG_ARCHIVE" || exit 1
 else
-  echo "ERRO: Não foi possível identificar o modo do backup em $CK"
+  echo "ERRO: Nao foi possivel identificar o modo do backup em $CK"
   exit 1
 fi
 
@@ -277,7 +277,7 @@ else
   db2 restore db "$OLD_BKP_NAME" "${FROM_CLAUSE[@]}" "${TAKEN_AT_CLAUSE[@]}" dbpath on "$DB_DIR" into "$NEW_DB" newlogpath "$NEW_DB" redirect generate script redirect.clt
 fi
 
-[ -f redirect.clt ] || { echo "ERRO: Arquivo redirect.clt não foi gerado."; exit 1; }
+[ -f redirect.clt ] || { echo "ERRO: Arquivo redirect.clt nao foi gerado."; exit 1; }
 
 echo "------------------------------------------------------------------"
 echo "Ajustando redirect.clt automaticamente..."
@@ -357,12 +357,12 @@ fi
 
 if [ "$NON_INTERACTIVE" -eq 0 ]; then
   echo "------------------------------------------------------------------"
-  read -rn 1 -p ">> Redirect ajustado automaticamente. Seguir com a restauração? [s/N] " RESP
+  read -rn 1 -p ">> Redirect ajustado automaticamente. Seguir com a restauracao? [s/N] " RESP
   echo ""
   echo "------------------------------------------------------------------"
 
   if [[ ! "$RESP" =~ ^[sS]$ ]]; then
-    echo "Operação abortada pelo usuário."
+    echo "Operacao abortada pelo usuario."
     exit 0
   fi
 fi
@@ -375,14 +375,14 @@ while true; do
   # No DB2: RC 0 = sucesso total; RC 1 ou 2 = warning (ex: container já existia, mas restaurou)
   if [ $RC -lt 4 ]; then
     echo "=================================================================="
-    echo "Restauração via redirect concluída com sucesso (RC=$RC)."
+    echo "Restauracao via redirect concluida com sucesso (RC=$RC)."
     echo "=================================================================="
     break
   fi
 
   # Se RC >= 4, ocorreu erro (ex: path inválido, espaço em disco, permissão)
   echo "=================================================================="
-  echo "ERRO na execução do redirect (RC=$RC). Verifique a mensagem acima."
+  echo "ERRO na execucao do redirect (RC=$RC). Verifique a mensagem acima."
   echo "Arquivo para ajuste: $DB_DIR/redirect.clt"
   echo "=================================================================="
 
@@ -392,7 +392,7 @@ while true; do
   db2 "drop db $NEW_DB" >/dev/null 2>&1
 
   if [ "$NON_INTERACTIVE" -eq 1 ]; then
-    echo "ERRO: Falha no redirect em modo não-interativo (RC=$RC)."
+    echo "ERRO: Falha no redirect em modo nao-interativo (RC=$RC)."
     exit $RC
   fi
 
@@ -400,7 +400,7 @@ while true; do
   echo ""
 
   if [[ ! "$RETRY" =~ ^[sS]$ ]]; then
-    echo "Operação abortada pelo usuário."
+    echo "Operacao abortada pelo usuario."
     exit $RC
   fi
 done
@@ -435,7 +435,7 @@ echo "------------------------------------------------------------------"
 db2 "update db cfg for $NEW_DB using DATABASE_MEMORY 100000 automatic PCKCACHESZ 50000 UTIL_HEAP_SZ 5000 LOCKLIST 5000 SHEAPTHRES_SHR 10000 SORTHEAP 5000 CATALOGCACHE_SZ 8000"
 
 if [ "$KEEP_BACKUP" -eq 1 ]; then
-  echo "Backup mantido na área de staging (--keep-backup ativo): $BKP_FILE"
+  echo "Backup mantido na area de staging (--keep-backup ativo): $BKP_FILE"
 elif [ -f "$BKP_FILE" ]; then
   REMOVE_BKP=0
   if [ "$NON_INTERACTIVE" -eq 1 ]; then
@@ -452,9 +452,9 @@ elif [ -f "$BKP_FILE" ]; then
     if rm -f -- "$BKP_FILE"; then
       echo "Backup removido do staging: $BKP_FILE"
     else
-      echo "AVISO: Não foi possível remover o backup do staging: $BKP_FILE"
+      echo "AVISO: Nao foi possivel remover o backup do staging: $BKP_FILE"
     fi
   else
-    echo "Backup mantido na área de staging: $BKP_FILE"
+    echo "Backup mantido na area de staging: $BKP_FILE"
   fi
 fi
