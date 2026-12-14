@@ -38,11 +38,12 @@ Para acessar o servidor Linux e transferir os arquivos de backup utilizando sua 
    ```
 3. **Informe o nome do banco de teste**:
    * Digite até **8 caracteres** (`A-Z`, `0-9`, `_`). O script converte automaticamente para maiúsculas.
+   * Se a pasta `/db2/DATABASES01/<BANCO>` ou o alias no catálogo DB2 já existir, o script oferece três opções: **[1]** apagar e recriar com o mesmo nome, **[2]** alterar o nome do banco de destino ou **[3]** abortar.
 4. **Envie e selecione o backup na área de staging (`/db2/uploads`)**:
    * Quando o script pausar exibindo o caminho de staging (`/db2/uploads`), faça o upload do arquivo `.001` via **WinSCP** (caso ainda não esteja lá).
    * Aguarde a conclusão total da transferência (sem arquivos `.filepart`) e responda `s` no PuTTY.
    * Se houver apenas um arquivo `.001` em `/db2/uploads`, ele é selecionado automaticamente; se houver mais de um, o script lista os arquivos (do mais recente ao mais antigo) para você escolher.
-   * Só após validar o backup o script verifica se `/db2/DATABASES01/<BANCO>` já existe (pedindo confirmação `[s/N]` para apagar/recriar) e cria a estrutura de pastas (`LOGS/LOG_ROTATE` e `DMS/DEFAULT01` a `DEFAULT04`) com permissão `750`.
+   * Só após validar o backup o script remove o ambiente anterior (caso tenha escolhido recriar, limpando também o catálogo DB2 com `drop`/`uncatalog` + `terminate`) e cria a estrutura de pastas (`LOGS/LOG_ROTATE` e `DMS/DEFAULT01` a `DEFAULT04`) com permissão `750`.
 5. **Validação automática, geração e ajuste do `redirect.clt`**:
    * O script valida o backup com `db2ckbkp -h` (saída salva em `/tmp/ckbkp_<BANCO>.out`), identifica se o backup é **ONLINE** (`LOGS/LOG_EXTRACT`) ou **OFFLINE** (`LOG_ARCHIVE`) e gera o arquivo `redirect.clt` na pasta do banco.
    * Em seguida, o próprio script ajusta o `redirect.clt` automaticamente via `awk` gravando em `redirect.clt.tmp` e substituindo o arquivo original com `mv` (mantendo apenas o `redirect.clt` final na pasta):
