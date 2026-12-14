@@ -3,12 +3,40 @@
 # Rodar de /db2/scripts como db2inst1 (modo interativo ou via parâmetros CLI)
 
 BASE="/db2/DATABASES01"
+STAGING_DIR="/db2/uploads"
 DEFAULT_LOG_DIR="/db2/scripts/logs"
+PROTECTED_DBS_FILE="/db2/scripts/protected_dbs.conf"
+DEFAULT_PROTECTED_DBS=("SAMPLE" "TOOLSDB" "ADMIN" "SYSIBM" "PROD")
 
 NEW_DB=""
 BACKUP_ARG=""
 NON_INTERACTIVE=0
 GENERATE_ONLY=0
+KEEP_BACKUP=0
+
+is_protected_db() {
+  local candidate="$1"
+  local item line
+
+  for item in "${DEFAULT_PROTECTED_DBS[@]}"; do
+    if [ "$candidate" = "$item" ]; then
+      return 0
+    fi
+  done
+
+  if [ -r "$PROTECTED_DBS_FILE" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%%#*}"
+      line="$(printf '%s' "$line" | tr -d '[:space:]')"
+      line="${line^^}"
+      if [ -n "$line" ] && [ "$candidate" = "$line" ]; then
+        return 0
+      fi
+    done < "$PROTECTED_DBS_FILE"
+  fi
+
+  return 1
+}
 
 usage() {
   cat <<EOF
@@ -21,6 +49,7 @@ Opções:
   -b, --backup <CAMINHO> Caminho completo do arquivo de backup (.001) já transferido
   -y, --yes              Modo não-interativo (confirma prompts automaticamente)
       --generate-only    Para após gerar o redirect.clt (útil para ajuste externo)
+      --keep-backup      Mantém o arquivo .001 na área de staging após o restore
   -h, --help             Exibe esta ajuda
 EOF
 }
@@ -43,6 +72,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --generate-only)
       GENERATE_ONLY=1
+      shift
+      ;;
+    --keep-backup)
+      KEEP_BACKUP=1
       shift
       ;;
     -h|--help)
@@ -68,6 +101,48 @@ fi
 NEW_DB="${NEW_DB^^}"
 [[ "$NEW_DB" =~ ^[A-Z0-9_]{1,8}$ ]] || { echo "Nome inválido (use A-Z, 0-9, _)."; exit 1; }
 
+if is_protected_db "$NEW_DB"; then
+  echo "ERRO: O banco '$NEW_DB' está na lista de bancos protegidos e não pode ser sobrescrito."
+  exit 1
+fi
+
+validate_staging_backup() {
+  local candidate="$1"
+  local resolved_staging resolved_bkp
+
+  resolved_staging="$(readlink -f -- "$STAGING_DIR" 2>/dev/null || printf '%s' "$STAGING_DIR")"
+  resolved_bkp="$(readlink -f -- "$candidate" 2>/dev/null || true)"
+
+  [ -n "$resolved_bkp" ] && [ -f "$resolved_bkp" ] || {
+    echo "ERRO: Backup informado não encontrado: $candidate"
+    return 1
+  }
+  [[ "$resolved_bkp" == "$resolved_staging"/* ]] || {
+    echo "ERRO: O arquivo de backup deve estar dentro de $resolved_staging (recebido: $resolved_bkp)."
+    return 1
+  }
+  [[ "$resolved_bkp" == *.001 ]] || {
+    echo "ERRO: O arquivo de backup deve ter extensão .001 (recebido: $resolved_bkp)."
+    return 1
+  }
+  if ls "$(dirname "$resolved_bkp")"/*.filepart >/dev/null 2>&1; then
+    echo "ERRO: Existe arquivo .filepart incompleto em $(dirname "$resolved_bkp")."
+    return 1
+  fi
+
+  RESOLVED_BKP="$resolved_bkp"
+  return 0
+}
+
+# Valida previamente --backup (ou exige no modo não-interativo) antes de tocar no destino
+RESOLVED_BKP=""
+if [ -n "$BACKUP_ARG" ]; then
+  validate_staging_backup "$BACKUP_ARG" || exit 1
+elif [ "$NON_INTERACTIVE" -eq 1 ]; then
+  echo "ERRO: Informe --backup <CAMINHO> no modo não-interativo."
+  exit 1
+fi
+
 # Trava de concorrência para evitar duas restaurações simultâneas no mesmo banco
 if command -v flock >/dev/null 2>&1; then
   LOCK_FILE="/tmp/restore_db2_${NEW_DB}.lock"
@@ -91,7 +166,52 @@ DB_DIR_LOG_ROTATE="$DB_DIR/LOGS/LOG_ROTATE"
 DB_DIR_LOG_ARCHIVE="$DB_DIR/LOG_ARCHIVE"
 DB_DIR_DMS="$DB_DIR/DMS/DEFAULT"
 
-# 1. Remove pasta de teste anterior (se existir) e cria a estrutura
+# 1. Seleciona e valida o backup na área de staging (/db2/uploads) antes de mexer no destino
+if [ -n "$RESOLVED_BKP" ]; then
+  BKP_FILE="$RESOLVED_BKP"
+else
+  echo "------------------------------------------------------------------"
+  echo "Envie o backup (.001) pelo WinSCP para a área de staging: $STAGING_DIR"
+  echo "------------------------------------------------------------------"
+  read -rp ">> Transferência CONCLUÍDA (ou arquivo já disponível em $STAGING_DIR)? [s/N] " r
+  [[ "$r" =~ ^[sS]$ ]] || { echo "Abortado."; exit 0; }
+
+  if ls "$STAGING_DIR"/*.filepart >/dev/null 2>&1; then
+    echo "ERRO: Existe arquivo .filepart incompleto em $STAGING_DIR."
+    exit 1
+  fi
+
+  mapfile -t STAGING_FILES < <(ls -t "$STAGING_DIR"/*.0.*.001 2>/dev/null)
+  if [ "${#STAGING_FILES[@]}" -eq 0 ]; then
+    echo "ERRO: Nenhum backup (.001) encontrado em $STAGING_DIR."
+    exit 1
+  elif [ "${#STAGING_FILES[@]}" -eq 1 ]; then
+    SELECTED_BKP="${STAGING_FILES[0]}"
+    echo "Backup selecionado automaticamente: $(basename "$SELECTED_BKP")"
+  else
+    echo "Backups encontrados em $STAGING_DIR (mais recente primeiro):"
+    for idx in "${!STAGING_FILES[@]}"; do
+      printf "  [%d] %s\n" "$((idx + 1))" "$(basename "${STAGING_FILES[$idx]}")"
+    done
+    read -rp ">> Selecione o número do backup [1]: " BKP_CHOICE
+    BKP_CHOICE="${BKP_CHOICE:-1}"
+    if ! [[ "$BKP_CHOICE" =~ ^[0-9]+$ ]] || [ "$BKP_CHOICE" -lt 1 ] || [ "$BKP_CHOICE" -gt "${#STAGING_FILES[@]}" ]; then
+      echo "ERRO: Seleção inválida."
+      exit 1
+    fi
+    SELECTED_BKP="${STAGING_FILES[$((BKP_CHOICE - 1))]}"
+  fi
+
+  validate_staging_backup "$SELECTED_BKP" || exit 1
+  BKP_FILE="$RESOLVED_BKP"
+fi
+
+[ -f "$BKP_FILE" ] || { echo "ERRO: Nenhum backup .001 encontrado em $STAGING_DIR."; exit 1; }
+BKP_NAME=$(basename "$BKP_FILE")
+OLD_BKP_NAME="${BKP_NAME%%.*}"
+BKP_SRC_DIR=$(dirname "$BKP_FILE")
+
+# 2. Remove pasta de teste anterior (se existir) e cria a estrutura
 if [ -d "$DB_DIR" ]; then
   if [ "$NON_INTERACTIVE" -eq 1 ]; then
     echo ">> Pasta $DB_DIR já existe. Removendo (modo não-interativo)..."
@@ -103,46 +223,11 @@ if [ -d "$DB_DIR" ]; then
 fi
 
 mkdir -p "$DB_DIR" || exit 1
+chmod 750 "$DB_DIR"
 mkdir -p "$DB_DIR_LOG_ROTATE" || exit 1
 for i in {01..04}; do
   mkdir -p "$DB_DIR_DMS${i}" || exit 1
 done
-
-# 2. Recebe backup (via --backup ou upload WinSCP)
-if [ -n "$BACKUP_ARG" ]; then
-  [ -f "$BACKUP_ARG" ] || { echo "ERRO: Backup informado não encontrado: $BACKUP_ARG"; exit 1; }
-  if ls "$(dirname "$BACKUP_ARG")"/*.filepart >/dev/null 2>&1; then
-    echo "ERRO: Existe arquivo .filepart incompleto em $(dirname "$BACKUP_ARG")."
-    exit 1
-  fi
-  BKP_FILE="$BACKUP_ARG"
-else
-  if [ "$NON_INTERACTIVE" -eq 0 ]; then
-    # Libera escrita para o WinSCP (usuário ubuntu)
-    chgrp ubuntu "$DB_DIR" 2>/dev/null && chmod 775 "$DB_DIR" || chmod 777 "$DB_DIR"
-
-    echo "------------------------------------------------------------------"
-    echo "Envie o backup (.001) pelo WinSCP para: $DB_DIR"
-    echo "------------------------------------------------------------------"
-    read -rp ">> Transferência CONCLUÍDA? [s/N] " r
-    [[ "$r" =~ ^[sS]$ ]] || { echo "Abortado."; exit 0; }
-  fi
-
-  # 3. Fecha a permissão da pasta e verifica integridade do upload
-  chmod 750 "$DB_DIR"
-
-  if ls "$DB_DIR"/*.filepart >/dev/null 2>&1; then
-    echo "ERRO: Existe arquivo .filepart incompleto em $DB_DIR."
-    exit 1
-  fi
-
-  BKP_FILE=$(ls -t "$DB_DIR"/*.0.*.001 2>/dev/null | head -1)
-fi
-
-[ -f "$BKP_FILE" ] || { echo "ERRO: Nenhum backup .001 encontrado em $DB_DIR."; exit 1; }
-BKP_NAME=$(basename "$BKP_FILE")
-OLD_BKP_NAME="${BKP_NAME%%.*}"
-BKP_SRC_DIR=$(dirname "$BKP_FILE")
 
 ## VALIDAÇÃO backup
 # 4. Prova que o db2inst1 consegue ler e validar o arquivo enviado
@@ -151,8 +236,9 @@ echo "Backup origem: ${OLD_BKP_NAME} ($BKP_FILE)"
 CK="/tmp/ckbkp_${NEW_DB}.out"
 db2ckbkp -h "$BKP_FILE" | tee "$CK"
 
-# Valida o modo do backup: offline (0) ou online (1)
+# Valida o modo do backup: offline (0) ou online (1) e extrai o timestamp
 BKP_MODE_CODE=$(awk -F'-- *' '/Backup Mode/ {print $2; exit}' "$CK" | awk '{print $1}')
+BKP_TIMESTAMP=$(awk -F'-- *' '/Timestamp/ {print $2; exit}' "$CK" | awk '{print $1}')
 
 if [ "$BKP_MODE_CODE" = "1" ]; then
   echo "BACKUP MODE: ONLINE"
@@ -165,6 +251,10 @@ else
   exit 1
 fi
 
+db2 uncatalog db "$NEW_DB"
+db2 terminate
+
+
 echo "------------------------------------------------------------------"
 echo "Gerando redirect...."
 echo "------------------------------------------------------------------"
@@ -176,10 +266,15 @@ if [ "$BKP_SRC_DIR" != "$DB_DIR" ]; then
   FROM_CLAUSE=(from "$BKP_SRC_DIR")
 fi
 
+TAKEN_AT_CLAUSE=()
+if [ -n "$BKP_TIMESTAMP" ]; then
+  TAKEN_AT_CLAUSE=(taken at "$BKP_TIMESTAMP")
+fi
+
 if [ "$BKP_MODE_CODE" = "1" ]; then
-  db2 restore db "$OLD_BKP_NAME" "${FROM_CLAUSE[@]}" dbpath on "$DB_DIR" into "$NEW_DB" redirect generate script redirect.clt
+  db2 restore db "$OLD_BKP_NAME" "${FROM_CLAUSE[@]}" "${TAKEN_AT_CLAUSE[@]}" dbpath on "$DB_DIR" into "$NEW_DB" redirect generate script redirect.clt
 else
-  db2 restore db "$OLD_BKP_NAME" "${FROM_CLAUSE[@]}" dbpath on "$DB_DIR" into "$NEW_DB" newlogpath "$NEW_DB" redirect generate script redirect.clt
+  db2 restore db "$OLD_BKP_NAME" "${FROM_CLAUSE[@]}" "${TAKEN_AT_CLAUSE[@]}" dbpath on "$DB_DIR" into "$NEW_DB" newlogpath "$NEW_DB" redirect generate script redirect.clt
 fi
 
 [ -f redirect.clt ] || { echo "ERRO: Arquivo redirect.clt não foi gerado."; exit 1; }
@@ -316,6 +411,11 @@ if [ "$BKP_MODE_CODE" = "1" ]; then
   echo "------------------------------------------------------------------"
 
   db2 "rollforward db $NEW_DB to end of logs and complete overflow log path($DB_DIR_LOG_EXTRACT)"
+  RF_RC=$?
+  if [ $RF_RC -ge 4 ]; then
+    echo "ERRO: Falha no rollforward de $NEW_DB (RC=$RF_RC). Backup mantido em $BKP_FILE."
+    exit $RF_RC
+  fi
   db2 "rollforward db $NEW_DB stop"
 else
   echo "------------------------------------------------------------------"
@@ -333,3 +433,28 @@ echo ">> Reduzir todo o banco no minimo"
 echo "------------------------------------------------------------------"
 
 db2 "update db cfg for $NEW_DB using DATABASE_MEMORY 100000 automatic PCKCACHESZ 50000 UTIL_HEAP_SZ 5000 LOCKLIST 5000 SHEAPTHRES_SHR 10000 SORTHEAP 5000 CATALOGCACHE_SZ 8000"
+
+if [ "$KEEP_BACKUP" -eq 1 ]; then
+  echo "Backup mantido na área de staging (--keep-backup ativo): $BKP_FILE"
+elif [ -f "$BKP_FILE" ]; then
+  REMOVE_BKP=0
+  if [ "$NON_INTERACTIVE" -eq 1 ]; then
+    REMOVE_BKP=1
+  else
+    echo "------------------------------------------------------------------"
+    read -rp ">> Remover backup do staging ($BKP_NAME)? [S/n] " CLEAN_RESP
+    if [[ -z "$CLEAN_RESP" || "$CLEAN_RESP" =~ ^[sS]$ ]]; then
+      REMOVE_BKP=1
+    fi
+  fi
+
+  if [ "$REMOVE_BKP" -eq 1 ]; then
+    if rm -f -- "$BKP_FILE"; then
+      echo "Backup removido do staging: $BKP_FILE"
+    else
+      echo "AVISO: Não foi possível remover o backup do staging: $BKP_FILE"
+    fi
+  else
+    echo "Backup mantido na área de staging: $BKP_FILE"
+  fi
+fi

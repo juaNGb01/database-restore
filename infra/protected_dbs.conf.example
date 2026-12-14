@@ -1,0 +1,11 @@
+# Lista de bancos de dados protegidos contra sobrescrita no script de restore.
+# Copie este arquivo para /db2/scripts/protected_dbs.conf no servidor
+# com permissão 640 (root:db2inst1) e adicione um nome por linha (até 8 caracteres).
+#
+# Linhas iniciadas com # são ignoradas.
+
+SAMPLE
+TOOLSDB
+ADMIN
+SYSIBM
+PROD
