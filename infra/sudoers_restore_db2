@@ -7,4 +7,3 @@
 
 Defaults:restoreapi !requiretty
 restoreapi ALL=(db2inst1) NOPASSWD: /db2/scripts/script_restore.sh *
-restoreapi ALL=(db2inst1) NOPASSWD: /db2/scripts/script_restore_linux.bash *

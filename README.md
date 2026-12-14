@@ -14,9 +14,9 @@ Para acessar o servidor Linux e transferir os arquivos de backup utilizando sua 
     ```bash
     su db2inst1
     ```
-* **WinSCP** — Transferência de arquivos (upload do backup `.001`) e edição do `redirect.clt` (se preferir editar pelo Windows).
+* **WinSCP** — Transferência de arquivos (upload do backup `.001` para `/db2/uploads`) e edição do `redirect.clt` (se preferir editar pelo Windows).
   * Na tela de login, acesse *Advanced > SSH > Authentication* e selecione o mesmo arquivo `.ppk` em *Private key file*.
-  * Conecte com o usuário `ubuntu` (o script ajusta temporariamente a permissão da pasta para esse usuário enviar o backup).
+  * Conecte com o usuário `ubuntu` (membro do grupo `db2restore`, com permissão de escrita na área de staging `/db2/uploads`).
 
 ---
 
@@ -24,6 +24,7 @@ Para acessar o servidor Linux e transferir os arquivos de backup utilizando sua 
 
 * O script esta localizado em `/db2/scripts/` (deve ser executado como usuário `db2inst1`).
 * Diretório base configurado no script: `/db2/DATABASES01`.
+* Área de staging para backups (usada tanto no modo interativo quanto por parâmetros): `/db2/uploads`.
 * Arquivo de backup no padrão DB2 (`*.0.*.001`) pronto para envio via WinSCP.
 
 ---
@@ -37,11 +38,11 @@ Para acessar o servidor Linux e transferir os arquivos de backup utilizando sua 
    ```
 3. **Informe o nome do banco de teste**:
    * Digite até **8 caracteres** (`A-Z`, `0-9`, `_`). O script converte automaticamente para maiúsculas.
-   * Caso a pasta `/db2/DATABASES01/<BANCO>` já exista, confirme `[s/N]` se deseja apagá-la e recriá-la.
-   * O script criará automaticamente a estrutura de pastas (`LOGS/LOG_ROTATE` e `DMS/DEFAULT01` a `DEFAULT04`).
-4. **Envie o backup pelo WinSCP**:
-   * Quando o script pausar exibindo o caminho de destino (`/db2/DATABASES01/<BANCO>`), faça o upload do arquivo `.001` via **WinSCP** na pasta onde o banco será restaurado.
+4. **Envie e selecione o backup na área de staging (`/db2/uploads`)**:
+   * Quando o script pausar exibindo o caminho de staging (`/db2/uploads`), faça o upload do arquivo `.001` via **WinSCP** (caso ainda não esteja lá).
    * Aguarde a conclusão total da transferência (sem arquivos `.filepart`) e responda `s` no PuTTY.
+   * Se houver apenas um arquivo `.001` em `/db2/uploads`, ele é selecionado automaticamente; se houver mais de um, o script lista os arquivos (do mais recente ao mais antigo) para você escolher.
+   * Só após validar o backup o script verifica se `/db2/DATABASES01/<BANCO>` já existe (pedindo confirmação `[s/N]` para apagar/recriar) e cria a estrutura de pastas (`LOGS/LOG_ROTATE` e `DMS/DEFAULT01` a `DEFAULT04`) com permissão `750`.
 5. **Validação automática, geração e ajuste do `redirect.clt`**:
    * O script valida o backup com `db2ckbkp -h` (saída salva em `/tmp/ckbkp_<BANCO>.out`), identifica se o backup é **ONLINE** (`LOGS/LOG_EXTRACT`) ou **OFFLINE** (`LOG_ARCHIVE`) e gera o arquivo `redirect.clt` na pasta do banco.
    * Em seguida, o próprio script ajusta o `redirect.clt` automaticamente via `awk` gravando em `redirect.clt.tmp` e substituindo o arquivo original com `mv` (mantendo apenas o `redirect.clt` final na pasta):
@@ -52,8 +53,9 @@ Para acessar o servidor Linux e transferir os arquivos de backup utilizando sua 
 6. **Conferência (modo interativo) e execução do restore**:
    * No modo interativo, o script pausa na pergunta `>> Redirect ajustado automaticamente. Seguir com a restauração? [s/N]` caso você queira conferir ou editar `/db2/DATABASES01/<BANCO>/redirect.clt` antes de continuar; pressione `s` para iniciar o restore.
    * *Em caso de erro (`RC >= 4`)*: o script limpa o estado pendente (`restore abort` e `drop db`) e permite ajustar o `redirect.clt` e tentar novamente (no modo `--yes`, encerra retornando o código de erro).
-7. **Finalização automática**:
+7. **Finalização automática e limpeza do staging**:
    * Concluído o restore (`RC < 4`), o script executa o `rollforward` apenas quando o backup é **ONLINE** (em backups **OFFLINE**, essa etapa é ignorada), desativa o arquivamento de logs (`LOGARCHMETH1/2` e `LOGARCHCOMPR1/2` para `OFF`) e reduz os parâmetros de memória do banco para valores mínimos de teste.
+   * Ao final (somente em caso de sucesso), no modo interativo pergunta se deseja remover o arquivo `.001` utilizado de `/db2/uploads` (`[S/n]`, padrão `S`); no modo `--yes`, remove automaticamente (exceto se `--keep-backup` for informado). Em caso de erro ou `--generate-only`, o arquivo é sempre mantido.
 
 ---
 
@@ -69,6 +71,7 @@ O script também pode ser executado passando todas as informações por argument
 | `-b`, `--backup <CAMINHO>` | Caminho completo do arquivo `.001` em `/db2/uploads`. |
 | `-y`, `--yes` | Modo não-interativo (recria a pasta do banco se existir e não pausa aguardando confirmação). |
 | `--generate-only` | Encerra após gerar o `redirect.clt`, permitindo edição antes do restore. |
+| `--keep-backup` | Mantém o arquivo `.001` em `/db2/uploads` após a conclusão do restore. |
 | `-h`, `--help` | Exibe a ajuda dos parâmetros. |
 
 ### Exemplos (usando backup `MUNIAO` em `/db2/uploads`)
@@ -98,7 +101,7 @@ O script também pode ser executado passando todas as informações por argument
 ## 6. Segurança e Endurecimento do Host (Fase 1)
 
 * **Lista de bancos protegidos**: antes de remover qualquer diretório, o script verifica se o nome informado está bloqueado na lista padrão (`SAMPLE`, `TOOLSDB`, `ADMIN`, `SYSIBM`, `PROD`) ou em `/db2/scripts/protected_dbs.conf` (modelo em `infra/protected_dbs.conf.example`).
-* **Validação contra *path traversal***: quando `--backup` é informado, o script resolve o caminho real (`readlink -f`) e valida que o arquivo está estritamente dentro de `/db2/uploads/` e termina em `.001` antes de tocar em `/db2/DATABASES01/<BANCO>`.
+* **Validação contra *path traversal***: em ambos os modos (interativo e `--backup`), o script resolve o caminho real (`readlink -f`) e valida que o arquivo está estritamente dentro de `/db2/uploads/`, termina em `.001` e não possui `.filepart` antes de tocar em `/db2/DATABASES01/<BANCO>`.
 * **Provisionamento no servidor Linux (`infra/`)**:
-  * `infra/setup_host_security.sh`: cria o usuário sem shell `restoreapi` e o grupo `db2restore`, aplica permissões `750` em `/db2/scripts` e `2770` em `/db2/uploads`, e instala `/etc/sudoers.d/restore_db2` validando com `visudo -cf`.
+  * `infra/setup_host_security.sh`: cria o usuário sem shell `restoreapi` e o grupo `db2restore` (incluindo `db2inst1` e `ubuntu`), aplica permissões `750` em `/db2/scripts` e `2770` em `/db2/uploads`, e instala `/etc/sudoers.d/restore_db2` validando com `visudo -cf`.
   * `infra/sudoers_restore_db2`: regra de menor privilégio permitindo que `restoreapi` execute apenas o script de restore como `db2inst1`.

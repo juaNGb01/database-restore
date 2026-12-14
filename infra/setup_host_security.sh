@@ -5,6 +5,7 @@ set -euo pipefail
 
 API_USER="restoreapi"
 DB2_USER="db2inst1"
+UPLOAD_USER="ubuntu"
 SHARED_GROUP="db2restore"
 SCRIPTS_DIR="/db2/scripts"
 LOGS_DIR="/db2/scripts/logs"
@@ -30,6 +31,12 @@ if id -u "$DB2_USER" >/dev/null 2>&1; then
   usermod -aG "$SHARED_GROUP" "$DB2_USER"
 else
   echo "AVISO: Usuário '$DB2_USER' não encontrado neste host."
+fi
+
+if id -u "$UPLOAD_USER" >/dev/null 2>&1; then
+  usermod -aG "$SHARED_GROUP" "$UPLOAD_USER"
+else
+  echo "AVISO: Usuário '$UPLOAD_USER' não encontrado neste host."
 fi
 
 echo "[2/5] Ajustando permissões de $SCRIPTS_DIR e $LOGS_DIR..."
