@@ -8,7 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import Settings, get_settings
 from app.database import init_db
+from app.routers import auth
 from app.schemas import HealthResponse
+from app.security import ensure_bootstrap_admin
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -17,6 +19,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         init_db(cfg.db_path)
+        ensure_bootstrap_admin(cfg)
         app.state.settings = cfg
         yield
 
@@ -60,6 +63,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             environment=cfg.env,
             mock_mode=cfg.mock_mode,
         )
+
+    app.include_router(auth.router)
 
     return app
 
