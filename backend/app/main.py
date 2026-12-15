@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import Settings, get_settings
 from app.database import init_db
-from app.routers import auth
+from app.routers import auth, system, tus
 from app.schemas import HealthResponse
 from app.security import ensure_bootstrap_admin
 
@@ -65,6 +65,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(auth.router)
+    app.include_router(system.router)
+    app.include_router(tus.router)
 
     return app
 
