@@ -9,6 +9,7 @@ set -euo pipefail
 # Definição dos usuários, grupos e caminhos usados na operação de restore
 API_USER="restoreapi"               # Usuário dedicado do backend FastAPI (sem shell interativo)
 DB2_USER="db2inst1"                 # Usuário dono da instância IBM DB2
+DB2_GROUP="$(id -gn "$DB2_USER" 2>/dev/null || echo "db2iadm1")" # Grupo primário do DB2 (ex.: db2iadm1)
 UPLOAD_USER="ubuntu"                # Usuário usado em uploads manuais via WinSCP
 SHARED_GROUP="db2restore"           # Grupo compartilhado para troca de arquivos entre API, ubuntu e DB2
 SCRIPTS_DIR="/db2/scripts"          # Diretório dos scripts de automação
@@ -52,14 +53,14 @@ echo "[2/5] Ajustando permissões de $SCRIPTS_DIR e $LOGS_DIR..."
 # Garante a existência dos diretórios de scripts e logs
 mkdir -p "$SCRIPTS_DIR" "$LOGS_DIR"
 
-# Restringe /db2/scripts: somente root altera, db2inst1 lê/executa, demais sem acesso (750)
-chown root:"$DB2_USER" "$SCRIPTS_DIR"
+# Restringe /db2/scripts: somente root altera, grupo DB2 lê/executa, demais sem acesso (750)
+chown root:"$DB2_GROUP" "$SCRIPTS_DIR"
 chmod 750 "$SCRIPTS_DIR"
 
-# Aplica a mesma proteção (750 root:db2inst1) nos scripts de restore presentes no servidor
+# Aplica a mesma proteção (750 root:db2iadm1) nos scripts de restore presentes no servidor
 for f in "$SCRIPTS_DIR/script_restore.sh" "$SCRIPTS_DIR/script_restore_linux.bash"; do
   if [ -f "$f" ]; then
-    chown root:"$DB2_USER" "$f"
+    chown root:"$DB2_GROUP" "$f"
     chmod 750 "$f"
   fi
 done
@@ -74,9 +75,9 @@ if [ ! -f "$SCRIPTS_DIR/protected_dbs.conf" ] && [ -f "$SCRIPT_DIR/protected_dbs
   cp "$SCRIPT_DIR/protected_dbs.conf.example" "$SCRIPTS_DIR/protected_dbs.conf"
 fi
 
-# Protege a lista de bancos críticos: somente root edita, db2inst1 lê (640)
+# Protege a lista de bancos críticos: somente root edita, grupo DB2 lê (640)
 if [ -f "$SCRIPTS_DIR/protected_dbs.conf" ]; then
-  chown root:"$DB2_USER" "$SCRIPTS_DIR/protected_dbs.conf"
+  chown root:"$DB2_GROUP" "$SCRIPTS_DIR/protected_dbs.conf"
   chmod 640 "$SCRIPTS_DIR/protected_dbs.conf"
 fi
 
@@ -85,6 +86,13 @@ echo "[4/5] Ajustando permissões de staging em $UPLOADS_DIR..."
 mkdir -p "$UPLOADS_DIR"
 chown "$API_USER":"$SHARED_GROUP" "$UPLOADS_DIR"
 chmod 2770 "$UPLOADS_DIR"
+
+# Aplica Default ACL (se setfacl estiver disponível) para garantir rw ao grupo db2restore
+# mesmo quando WinSCP ou FastAPI criarem arquivos com permissão 600
+if command -v setfacl >/dev/null 2>&1; then
+  setfacl -m "g:${SHARED_GROUP}:rwX" "$UPLOADS_DIR"
+  setfacl -d -m "g:${SHARED_GROUP}:rwX" "$UPLOADS_DIR"
+fi
 
 echo "[5/5] Instalando e validando regra sudoers em $SUDOERS_DST..."
 # Copia a regra para um temporário e valida a sintaxe com visudo antes de instalar em /etc/sudoers.d

@@ -9,6 +9,19 @@
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
+# AMBIENTE DB2 (suporte a execucao via sudo sem login shell)
+# ------------------------------------------------------------------------------
+if ! command -v db2 >/dev/null 2>&1; then
+  if [ -f "/home/db2inst1/sqllib/db2profile" ]; then
+    # shellcheck disable=SC1091
+    . "/home/db2inst1/sqllib/db2profile"
+  elif [ -f "${HOME:-}/sqllib/db2profile" ]; then
+    # shellcheck disable=SC1091
+    . "${HOME}/sqllib/db2profile"
+  fi
+fi
+
+# ------------------------------------------------------------------------------
 # CONFIGURACOES E CONSTANTES GLOBAIS
 # ------------------------------------------------------------------------------
 BASE="/db2/DATABASES01"                           # Diretorio raiz onde os bancos sao restaurados
