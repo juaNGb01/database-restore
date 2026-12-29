@@ -1,18 +1,16 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 DB_NAME_PATTERN = re.compile(r"^[A-Z0-9_]{1,8}$")
+SAFE_BACKUP_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,180}\.001$")
 
-UserRole = Literal["admin", "operator"]
 JobStatus = Literal[
-    "awaiting_upload",
     "uploading",
     "uploaded",
-    "queued",
     "running",
     "succeeded",
     "failed",
@@ -26,41 +24,50 @@ class HealthResponse(BaseModel):
     mock_mode: bool
 
 
-class LoginRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=64)
-    password: str = Field(..., min_length=1, max_length=256)
+class ConnectionConfigPublic(BaseModel):
+    host: str
+    port: int = 22
+    username: str = "ubuntu"
+    key_path: str = ""
+    has_passphrase_in_memory: bool = False
 
 
-class TokenResponse(BaseModel):
-    access_token: str
-    token_type: Literal["bearer"] = "bearer"
-    expires_in_seconds: int
-    username: str
-    role: UserRole
+class ConnectionConfigUpdate(BaseModel):
+    host: str = Field(..., min_length=1, max_length=255)
+    port: int = Field(default=22, ge=1, le=65535)
+    username: str = Field(default="ubuntu", min_length=1, max_length=64)
+    key_path: str = Field(default="", max_length=1024)
+    passphrase: str | None = Field(default=None, max_length=256)
 
 
-class UserPublic(BaseModel):
-    id: int
-    username: str
-    role: UserRole
-    auth_provider: Literal["local", "ldap"]
-    is_active: bool
-    created_at: str
+class DiskUsageInfo(BaseModel):
+    path: str
+    exists: bool = True
+    total_bytes: int
+    used_bytes: int
+    free_bytes: int
+    free_gb: float
+    used_percent: float
 
 
-class UserCreateRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
-    password: str = Field(..., min_length=8, max_length=256)
-    role: UserRole = "operator"
+class SystemDiskResponse(BaseModel):
+    uploads: DiskUsageInfo
+    databases: DiskUsageInfo
+    min_free_disk_gb: float
+    restore_disk_multiplier: float
 
 
-class UserUpdateRequest(BaseModel):
-    role: UserRole | None = None
-    is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=8, max_length=256)
+class ConnectionTestResponse(BaseModel):
+    ok: bool
+    message: str
+    mock_mode: bool = False
+    server_hostname: str | None = None
+    sudo_ok: bool = False
+    uploads_writable: bool = False
+    disk: SystemDiskResponse | None = None
 
 
-class JobCreateRequest(BaseModel):
+class JobStartRequest(BaseModel):
     db_name: str = Field(..., min_length=1, max_length=8)
     keep_backup: bool = False
 
@@ -77,46 +84,18 @@ class JobCreateRequest(BaseModel):
 
 class JobPublic(BaseModel):
     id: str
-    db_name: str
-    backup_filename: str | None = None
-    backup_path: str | None = None
-    backup_size_bytes: int | None = None
-    upload_id: str | None = None
-    upload_offset: int = 0
+    db_name: str | None = None
+    backup_filename: str
+    remote_backup_path: str
+    backup_size_bytes: int = 0
+    upload_bytes_sent: int = 0
+    upload_percent: float = 0.0
     status: JobStatus
     current_stage: str | None = None
     exit_code: int | None = None
-    log_path: str | None = None
+    remote_log_path: str | None = None
     keep_backup: bool = False
-    created_by: str
     created_at: str
     started_at: str | None = None
     finished_at: str | None = None
     error_message: str | None = None
-
-
-class DiskUsageInfo(BaseModel):
-    path: str
-    exists: bool
-    total_bytes: int
-    used_bytes: int
-    free_bytes: int
-    free_gb: float
-    used_percent: float
-
-
-class SystemDiskResponse(BaseModel):
-    uploads: DiskUsageInfo
-    databases: DiskUsageInfo
-    min_free_disk_gb: float
-    restore_disk_multiplier: float
-
-
-class AuditLogPublic(BaseModel):
-    id: int
-    timestamp: str
-    username: str
-    action: str
-    resource: str
-    details: dict[str, Any] | None = None
-    ip_address: str | None = None

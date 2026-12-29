@@ -4,12 +4,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Configuracoes centralizadas da API, carregadas via variaveis RESTORE_API_*."""
+    """Configuracoes da aplicacao local, carregadas via variaveis RESTORE_API_*."""
 
     model_config = SettingsConfigDict(
         env_prefix="RESTORE_API_",
@@ -22,37 +21,34 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
 
-    # Autenticacao / JWT
-    jwt_secret: str = Field(
-        default="dev-insecure-secret-change-in-production-32chars",
-        min_length=16,
-    )
-    jwt_algorithm: str = "HS256"
-    jwt_expire_minutes: int = 480
-    auth_provider: Literal["local", "ldap"] = "local"
+    # Banco SQLite local (historico e configuracao de conexao)
+    db_path: Path = Path("data/restore_local.db")
 
-    # Bootstrap opcional do primeiro admin (util em dev/testes)
-    bootstrap_admin_user: str | None = None
-    bootstrap_admin_password: str | None = None
+    # Defaults de conexao SSH com o servidor Ubuntu
+    ssh_host: str = "srv-implantacao-dblnx-hom-01-tf"
+    ssh_port: int = 22
+    ssh_user: str = "ubuntu"
+    ssh_key_path: str = ""
 
-    # Caminhos do host Linux (alinhados com a Fase 1)
-    db_path: Path = Path("/var/lib/restore-api/restore_api.db")
-    script_path: Path = Path("/db2/scripts/script_restore.sh")
+    # Caminhos no servidor Linux (Fase 1 validada)
+    script_path: str = "/db2/scripts/script_restore.sh"
     db2_user: str = "db2inst1"
-    uploads_dir: Path = Path("/db2/uploads")
-    databases_dir: Path = Path("/db2/DATABASES01")
-    logs_dir: Path = Path("/db2/scripts/logs")
-    protected_dbs_file: Path = Path("/db2/scripts/protected_dbs.conf")
+    uploads_dir: str = "/db2/uploads"
+    databases_dir: str = "/db2/DATABASES01"
+    logs_dir: str = "/db2/scripts/logs"
+    protected_dbs_file: str = "/db2/scripts/protected_dbs.conf"
 
-    # Limites de upload e disco
-    max_upload_size_bytes: int = 100 * 1024 * 1024 * 1024  # 100 GiB
+    # Politicas de espaco em disco
     min_free_disk_gb: float = 10.0
     restore_disk_multiplier: float = 2.0
 
-    # CORS (lista separada por virgula)
-    cors_origins: str = "http://localhost:5173"
+    # CORS para desenvolvimento com Vite
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    # Modo simulado (permite testar fluxo completo sem IBM DB2)
+    # Pasta opcional com build estatico do frontend (para modo empacotado)
+    frontend_dist_dir: Path = Path("../frontend/dist")
+
+    # Modo simulado (permite testar upload + restore sem servidor Ubuntu/DB2)
     mock_mode: bool = False
 
     @property

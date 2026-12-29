@@ -13,4 +13,11 @@ htmlcov/
 *.db-shm
 *.db-wal
 backend/.env
+backend/data/
+
+# Frontend (React + Vite)
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+
 
