@@ -79,6 +79,11 @@ fi
 if [ -f "$SCRIPTS_DIR/protected_dbs.conf" ]; then
   chown root:"$DB2_GROUP" "$SCRIPTS_DIR/protected_dbs.conf"
   chmod 640 "$SCRIPTS_DIR/protected_dbs.conf"
+  # Permite que o grupo compartilhado db2restore (ubuntu / restoreapi) leia a lista de bancos protegidos
+  if command -v setfacl >/dev/null 2>&1; then
+    setfacl -m "g:${SHARED_GROUP}:rx" "$SCRIPTS_DIR"
+    setfacl -m "g:${SHARED_GROUP}:r" "$SCRIPTS_DIR/protected_dbs.conf"
+  fi
 fi
 
 echo "[4/5] Ajustando permissões de staging em $UPLOADS_DIR..."
@@ -106,5 +111,6 @@ mv "$TMP_SUDOERS" "$SUDOERS_DST"
 chown root:root "$SUDOERS_DST"
 chmod 0440 "$SUDOERS_DST"
 
-echo "Concluído. Teste a permissão com:"
+echo "Concluído. Teste as permissões com:"
+echo "  sudo -u $UPLOAD_USER sudo -n -u $DB2_USER $SCRIPTS_DIR/script_restore.sh --help"
 echo "  sudo -u $API_USER sudo -n -u $DB2_USER $SCRIPTS_DIR/script_restore.sh --help"
