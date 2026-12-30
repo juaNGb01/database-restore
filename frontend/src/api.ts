@@ -126,28 +126,49 @@ export async function getJob(jobId: string): Promise<JobPublic> {
   return parseJson<JobPublic>(await fetch(`/api/jobs/${jobId}`));
 }
 
+export interface UploadProgressInfo {
+  percent: number;
+  loadedBytes: number;
+  totalBytes: number;
+  mbPerSec: number;
+}
+
 export function uploadBackupFile(
   file: File,
-  onProgress: (percent: number, phase: "local" | "sftp") => void
+  onProgress: (info: UploadProgressInfo) => void
 ): { promise: Promise<JobPublic>; abort: () => void } {
   const xhr = new XMLHttpRequest();
-  const formData = new FormData();
-  formData.append("file", file, file.name);
+  const startedAt = performance.now();
 
   const promise = new Promise<JobPublic>((resolve, reject) => {
     xhr.open("POST", "/api/jobs/upload");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
 
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && ev.total > 0) {
+        const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
+        const mbPerSec = ev.loaded / (1024 * 1024) / elapsedSec;
         const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
-        onProgress(pct, pct >= 99 ? "sftp" : "local");
+        onProgress({
+          percent: pct,
+          loadedBytes: ev.loaded,
+          totalBytes: ev.total,
+          mbPerSec,
+        });
       }
     };
 
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
-          onProgress(100, "sftp");
+          const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
+          onProgress({
+            percent: 100,
+            loadedBytes: file.size,
+            totalBytes: file.size,
+            mbPerSec: file.size / (1024 * 1024) / elapsedSec,
+          });
           resolve(JSON.parse(xhr.responseText) as JobPublic);
         } catch {
           reject(new Error("Resposta invalida do servidor apos upload."));
@@ -164,9 +185,9 @@ export function uploadBackupFile(
       }
     };
 
-    xhr.onerror = () => reject(new Error("Erro de rede ao enviar arquivo para o backend local."));
+    xhr.onerror = () => reject(new Error("Erro de rede ao enviar arquivo para o backend."));
     xhr.onabort = () => reject(new Error("Upload cancelado."));
-    xhr.send(formData);
+    xhr.send(file);
   });
 
   return { promise, abort: () => xhr.abort() };

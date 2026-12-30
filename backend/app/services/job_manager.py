@@ -128,6 +128,61 @@ class JobManager:
             row = conn.execute("SELECT * FROM restore_jobs WHERE id = ?", (job_id,)).fetchone()
         return row_to_job(row)
 
+    def register_cancel_event(self, job_id: str) -> threading.Event:
+        ev = threading.Event()
+        with self._lock:
+            self._cancel_events[job_id] = ev
+        return ev
+
+    def clear_cancel_event(self, job_id: str) -> None:
+        with self._lock:
+            self._cancel_events.pop(job_id, None)
+
+    def update_upload_progress(self, job_id: str, sent_bytes: int) -> None:
+        with get_connection(self._settings.db_path) as conn:
+            conn.execute(
+                "UPDATE restore_jobs SET upload_bytes_sent = ? WHERE id = ?",
+                (sent_bytes, job_id),
+            )
+
+    def mark_upload_succeeded(self, job_id: str, total_sent: int) -> JobPublic:
+        with get_connection(self._settings.db_path) as conn:
+            conn.execute(
+                """
+                UPDATE restore_jobs
+                SET backup_size_bytes = CASE WHEN backup_size_bytes > 0 THEN backup_size_bytes ELSE ? END,
+                    upload_bytes_sent = ?,
+                    status = 'uploaded',
+                    current_stage = 'Upload concluido — pronto para restaurar',
+                    error_message = NULL
+                WHERE id = ?
+                """,
+                (total_sent, total_sent, job_id),
+            )
+            row = conn.execute("SELECT * FROM restore_jobs WHERE id = ?", (job_id,)).fetchone()
+        return row_to_job(row)
+
+    def mark_upload_failed(self, job_id: str, error_message: str, cancelled: bool = False) -> None:
+        status = "cancelled" if cancelled else "failed"
+        with get_connection(self._settings.db_path) as conn:
+            conn.execute(
+                """
+                UPDATE restore_jobs
+                SET status = ?,
+                    current_stage = ?,
+                    finished_at = ?,
+                    error_message = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    "Upload cancelado" if cancelled else "Erro no upload",
+                    utc_now_iso(),
+                    error_message,
+                    job_id,
+                ),
+            )
+
     def perform_upload_sync(
         self,
         job_id: str,
@@ -135,9 +190,7 @@ class JobManager:
         remote_path: str,
     ) -> JobPublic:
         profile = self._conn_store.get_profile()
-        cancel_event = threading.Event()
-        with self._lock:
-            self._cancel_events[job_id] = cancel_event
+        cancel_event = self.register_cancel_event(job_id)
 
         last_persist = 0
 
@@ -145,11 +198,7 @@ class JobManager:
             nonlocal last_persist
             if sent_bytes - last_persist >= 512 * 1024 or sent_bytes == 0:
                 last_persist = sent_bytes
-                with get_connection(self._settings.db_path) as conn:
-                    conn.execute(
-                        "UPDATE restore_jobs SET upload_bytes_sent = ? WHERE id = ?",
-                        (sent_bytes, job_id),
-                    )
+                self.update_upload_progress(job_id, sent_bytes)
 
         try:
             total_sent = self._ssh.upload_backup(
@@ -159,45 +208,12 @@ class JobManager:
                 on_progress=on_progress,
                 cancel_event=cancel_event,
             )
-            with get_connection(self._settings.db_path) as conn:
-                conn.execute(
-                    """
-                    UPDATE restore_jobs
-                    SET backup_size_bytes = CASE WHEN backup_size_bytes > 0 THEN backup_size_bytes ELSE ? END,
-                        upload_bytes_sent = ?,
-                        status = 'uploaded',
-                        current_stage = 'Upload concluido — pronto para restaurar',
-                        error_message = NULL
-                    WHERE id = ?
-                    """,
-                    (total_sent, total_sent, job_id),
-                )
-                row = conn.execute("SELECT * FROM restore_jobs WHERE id = ?", (job_id,)).fetchone()
-            return row_to_job(row)
+            return self.mark_upload_succeeded(job_id, total_sent)
         except Exception as exc:
-            status = "cancelled" if cancel_event.is_set() else "failed"
-            with get_connection(self._settings.db_path) as conn:
-                conn.execute(
-                    """
-                    UPDATE restore_jobs
-                    SET status = ?,
-                        current_stage = ?,
-                        finished_at = ?,
-                        error_message = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        status,
-                        "Upload cancelado" if status == "cancelled" else "Erro no upload",
-                        utc_now_iso(),
-                        str(exc),
-                        job_id,
-                    ),
-                )
+            self.mark_upload_failed(job_id, str(exc), cancelled=cancel_event.is_set())
             raise
         finally:
-            with self._lock:
-                self._cancel_events.pop(job_id, None)
+            self.clear_cancel_event(job_id)
 
     def start_restore(self, job_id: str, db_name: str, keep_backup: bool) -> JobPublic:
         profile = self._conn_store.get_profile()

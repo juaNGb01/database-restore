@@ -113,6 +113,19 @@ class SSHOperationError(RuntimeError):
     """Erro em operacao remota via SSH/SFTP."""
 
 
+class BaseUploadSession:
+    """Sessao de escrita em streaming para um arquivo .001 no destino."""
+
+    def write(self, chunk: bytes) -> None:
+        raise NotImplementedError
+
+    def finish(self) -> None:
+        raise NotImplementedError
+
+    def abort(self) -> None:
+        raise NotImplementedError
+
+
 class BaseSSHBackend:
     def test_connection(self, profile: ConnectionProfile) -> ConnectionTestResponse:
         raise NotImplementedError
@@ -121,6 +134,13 @@ class BaseSSHBackend:
         raise NotImplementedError
 
     def get_protected_dbs(self, profile: ConnectionProfile) -> set[str]:
+        raise NotImplementedError
+
+    def open_upload_session(
+        self,
+        profile: ConnectionProfile,
+        remote_final_path: str,
+    ) -> BaseUploadSession:
         raise NotImplementedError
 
     def upload_backup(
@@ -145,9 +165,114 @@ class BaseSSHBackend:
         raise NotImplementedError
 
 
+SFTP_WINDOW_SIZE = 32 * 1024 * 1024  # 32 MiB (padrao do paramiko e apenas 2 MiB)
+SFTP_MAX_PACKET_SIZE = 65536         # 64 KiB
+
+
+class ParamikoUploadSession(BaseUploadSession):
+    """Streaming SFTP com janela SSH de 32 MiB e pipelining, sem copia local em disco."""
+
+    def __init__(
+        self,
+        client: paramiko.SSHClient,
+        sftp: paramiko.SFTPClient,
+        remote_final_path: str,
+        uploads_dir: str,
+    ) -> None:
+        self._client = client
+        self._sftp = sftp
+        self._remote_final_path = remote_final_path
+        self._part_path = f"{remote_final_path}.filepart"
+        self._closed = False
+
+        parent_dir = posixpath.dirname(remote_final_path)
+        if parent_dir and parent_dir != uploads_dir:
+            try:
+                self._sftp.stat(parent_dir)
+            except OSError:
+                self._sftp.mkdir(parent_dir)
+
+        self._fh = self._sftp.open(self._part_path, "wb", bufsize=256 * 1024)
+        self._fh.set_pipelined(True)
+
+    def write(self, chunk: bytes) -> None:
+        if chunk:
+            self._fh.write(chunk)
+
+    def finish(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._fh.close()
+            try:
+                self._sftp.chmod(self._part_path, 0o660)
+            except OSError:
+                pass
+            self._sftp.posix_rename(self._part_path, self._remote_final_path)
+            try:
+                self._sftp.chmod(self._remote_final_path, 0o660)
+            except OSError:
+                pass
+        finally:
+            self._sftp.close()
+            self._client.close()
+
+    def abort(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            try:
+                self._fh.close()
+            except Exception:
+                pass
+            try:
+                self._sftp.remove(self._part_path)
+            except OSError:
+                pass
+        finally:
+            self._sftp.close()
+            self._client.close()
+
+
 class ParamikoSSHBackend(BaseSSHBackend):
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+
+    @staticmethod
+    def _open_fast_sftp(client: paramiko.SSHClient) -> paramiko.SFTPClient:
+        transport = client.get_transport()
+        if transport is None:
+            raise SSHOperationError("Transporte SSH indisponivel para abrir SFTP.")
+        transport.default_window_size = SFTP_WINDOW_SIZE
+        transport.default_max_packet_size = SFTP_MAX_PACKET_SIZE
+        transport.packetizer.REKEY_BYTES = 2**32
+        transport.packetizer.REKEY_PACKETS = 2**32
+        chan = transport.open_session(
+            window_size=SFTP_WINDOW_SIZE,
+            max_packet_size=SFTP_MAX_PACKET_SIZE,
+        )
+        chan.invoke_subsystem("sftp")
+        return paramiko.SFTPClient(chan)
+
+    def open_upload_session(
+        self,
+        profile: ConnectionProfile,
+        remote_final_path: str,
+    ) -> BaseUploadSession:
+        client = self._connect(profile)
+        try:
+            sftp = self._open_fast_sftp(client)
+            return ParamikoUploadSession(
+                client=client,
+                sftp=sftp,
+                remote_final_path=remote_final_path,
+                uploads_dir=self._settings.uploads_dir,
+            )
+        except Exception as exc:
+            client.close()
+            raise SSHOperationError(f"Falha ao abrir sessao SFTP: {exc}") from exc
 
     def _connect(self, profile: ConnectionProfile) -> paramiko.SSHClient:
         if not profile.host:
@@ -316,50 +441,23 @@ class ParamikoSSHBackend(BaseSSHBackend):
         on_progress: Callable[[int], None],
         cancel_event: threading.Event,
     ) -> int:
-        client = self._connect(profile)
-        part_path = f"{remote_final_path}.filepart"
-        sftp = client.open_sftp()
+        session = self.open_upload_session(profile, remote_final_path)
         total_sent = 0
         try:
-            parent_dir = posixpath.dirname(remote_final_path)
-            if parent_dir and parent_dir != self._settings.uploads_dir:
-                try:
-                    sftp.stat(parent_dir)
-                except OSError:
-                    sftp.mkdir(parent_dir)
-
-            with sftp.open(part_path, "wb") as remote_fh:
-                remote_fh.set_pipelined(True)
-                while True:
-                    if cancel_event.is_set():
-                        raise SSHOperationError("Upload cancelado pelo usuario.")
-                    chunk = stream.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    remote_fh.write(chunk)
-                    total_sent += len(chunk)
-                    on_progress(total_sent)
-
-            try:
-                sftp.chmod(part_path, 0o660)
-            except OSError:
-                pass
-
-            sftp.posix_rename(part_path, remote_final_path)
-            try:
-                sftp.chmod(remote_final_path, 0o660)
-            except OSError:
-                pass
+            while True:
+                if cancel_event.is_set():
+                    raise SSHOperationError("Upload cancelado pelo usuario.")
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                session.write(chunk)
+                total_sent += len(chunk)
+                on_progress(total_sent)
+            session.finish()
             return total_sent
         except Exception:
-            try:
-                sftp.remove(part_path)
-            except OSError:
-                pass
+            session.abort()
             raise
-        finally:
-            sftp.close()
-            client.close()
 
     def run_restore(
         self,
@@ -426,11 +524,34 @@ class ParamikoSSHBackend(BaseSSHBackend):
             client.close()
 
 
+class MockUploadSession(BaseUploadSession):
+    def __init__(self) -> None:
+        self.bytes_written = 0
+
+    def write(self, chunk: bytes) -> None:
+        self.bytes_written += len(chunk)
+        if os.environ.get("RESTORE_API_ENV") != "test":
+            time.sleep(0.01)
+
+    def finish(self) -> None:
+        pass
+
+    def abort(self) -> None:
+        pass
+
+
 class MockSSHBackend(BaseSSHBackend):
     """Backend simulado para testar o fluxo completo localmente sem servidor DB2."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+
+    def open_upload_session(
+        self,
+        profile: ConnectionProfile,
+        remote_final_path: str,
+    ) -> BaseUploadSession:
+        return MockUploadSession()
 
     def _mock_disk(self) -> SystemDiskResponse:
         uploads = DiskUsageInfo(

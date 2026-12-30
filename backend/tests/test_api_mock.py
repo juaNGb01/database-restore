@@ -56,15 +56,23 @@ def test_upload_and_restore_full_flow_mock(tmp_path: Path) -> None:
         # 1. Rejeita extensao invalida
         bad = client.post(
             "/api/jobs/upload",
-            files={"file": ("backup.zip", b"abc", "application/octet-stream")},
+            content=b"abc",
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Filename": "backup.zip",
+            },
         )
         assert bad.status_code == 400
 
-        # 2. Upload valido (.001)
+        # 2. Upload valido (.001) em streaming bruto
         filename = "MUNIAO.0.db2inst1.DBPART000.20261215100000.001"
         up = client.post(
             "/api/jobs/upload",
-            files={"file": (filename, b"0" * 4096, "application/octet-stream")},
+            content=b"0" * 4096,
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Filename": filename,
+            },
         )
         assert up.status_code == 201
         job = up.json()

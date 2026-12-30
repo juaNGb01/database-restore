@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import queue
+import threading
 from typing import AsyncIterator
+from urllib.parse import unquote
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
@@ -13,6 +17,8 @@ from app.services.job_manager import JobManager
 from app.services.ssh_client import GIB, SSHOperationError
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+_STREAM_QUEUE_MAX_CHUNKS = 16
 
 
 def _get_manager(request: Request) -> JobManager:
@@ -36,22 +42,22 @@ def get_job(job_id: str, request: Request) -> JobPublic:
 
 
 @router.post("/upload", response_model=JobPublic, status_code=status.HTTP_201_CREATED)
-async def upload_backup(
+async def upload_backup_stream(
     request: Request,
-    file: UploadFile = File(...),
+    x_filename: str | None = Header(default=None, alias="X-Filename"),
+    content_length: int | None = Header(default=None, alias="Content-Length"),
 ) -> JobPublic:
-    filename = os.path.basename((file.filename or "").strip())
+    """Recebe o backup .001 em streaming bruto e grava direto no SFTP sem copia local em disco."""
+    raw_name = unquote(x_filename or "").strip()
+    filename = os.path.basename(raw_name)
     if not filename or not SAFE_BACKUP_FILENAME.match(filename) or ".." in filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Nome de arquivo invalido. Selecione um backup DB2 valido com extensao .001.",
+            detail="Header X-Filename invalido. Selecione um backup DB2 com extensao .001.",
         )
 
-    # Calcula o tamanho do arquivo recebido no spool temporario
-    file.file.seek(0, os.SEEK_END)
-    file_size = file.file.tell()
-    file.file.seek(0)
-    if file_size <= 0:
+    declared_size = int(content_length or 0)
+    if content_length is not None and declared_size <= 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="O arquivo de backup esta vazio.",
@@ -60,18 +66,19 @@ async def upload_backup(
     settings = request.app.state.settings
     store = request.app.state.connection_store
     ssh = request.app.state.ssh_backend
+    profile = store.get_profile()
 
-    # Valida espaco em /db2/uploads antes de iniciar o envio SFTP
+    # Valida espaco em /db2/uploads antes de abrir a sessao SFTP
     try:
-        disk = await run_in_threadpool(ssh.get_disk_usage, store.get_profile())
+        disk = await run_in_threadpool(ssh.get_disk_usage, profile)
     except SSHOperationError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Nao foi possivel consultar o servidor antes do upload: {exc}",
         ) from exc
 
-    if disk.uploads.exists:
-        required = file_size + int(settings.min_free_disk_gb * GIB)
+    if disk.uploads.exists and declared_size > 0:
+        required = declared_size + int(settings.min_free_disk_gb * GIB)
         if disk.uploads.free_bytes < required:
             req_gb = round(required / GIB, 2)
             raise HTTPException(
@@ -83,23 +90,94 @@ async def upload_backup(
             )
 
     manager = _get_manager(request)
-    job = manager.create_upload_job(filename=filename, total_size=file_size)
+    job = manager.create_upload_job(filename=filename, total_size=declared_size)
+    cancel_event = manager.register_cancel_event(job.id)
 
     try:
-        completed = await run_in_threadpool(
-            manager.perform_upload_sync,
-            job.id,
-            file.file,
-            job.remote_backup_path,
-        )
-        return completed
+        session = await run_in_threadpool(ssh.open_upload_session, profile, job.remote_backup_path)
     except SSHOperationError as exc:
+        manager.clear_cancel_event(job.id)
+        manager.mark_upload_failed(job.id, str(exc), cancelled=False)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Falha no envio SFTP para o servidor: {exc}",
+            detail=f"Falha ao abrir sessao SFTP no servidor: {exc}",
+        ) from exc
+
+    # Pipeline produtor (HTTP stream) -> fila limitada -> consumidor (thread SFTP 32 MiB)
+    chunk_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=_STREAM_QUEUE_MAX_CHUNKS)
+    worker_error: list[BaseException] = []
+    bytes_written = [0]
+
+    def sftp_writer() -> None:
+        last_persist = 0
+        try:
+            while True:
+                if cancel_event.is_set():
+                    raise SSHOperationError("Upload cancelado pelo usuario.")
+                item = chunk_queue.get()
+                if item is None:
+                    break
+                session.write(item)
+                bytes_written[0] += len(item)
+                if bytes_written[0] - last_persist >= 2 * 1024 * 1024:
+                    last_persist = bytes_written[0]
+                    manager.update_upload_progress(job.id, bytes_written[0])
+            if bytes_written[0] <= 0:
+                raise ValueError("Nenhum dado recebido no upload.")
+            session.finish()
+        except BaseException as exc:
+            worker_error.append(exc)
+            session.abort()
+
+    writer_thread = threading.Thread(target=sftp_writer, daemon=True)
+    writer_thread.start()
+
+    try:
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            if cancel_event.is_set():
+                raise SSHOperationError("Upload cancelado pelo usuario.")
+            if worker_error:
+                raise worker_error[0]
+
+            # Coloca na fila sem bloquear o event loop (backpressure natural do SFTP)
+            while True:
+                if worker_error:
+                    raise worker_error[0]
+                if cancel_event.is_set():
+                    raise SSHOperationError("Upload cancelado pelo usuario.")
+                try:
+                    chunk_queue.put_nowait(chunk)
+                    break
+                except queue.Full:
+                    await asyncio.sleep(0.005)
+
+        await run_in_threadpool(chunk_queue.put, None)
+        await run_in_threadpool(writer_thread.join)
+
+        if worker_error:
+            raise worker_error[0]
+
+        return manager.mark_upload_succeeded(job.id, bytes_written[0])
+    except BaseException as exc:
+        cancel_event.set()
+        try:
+            chunk_queue.put_nowait(None)
+        except queue.Full:
+            pass
+        await run_in_threadpool(writer_thread.join, 5.0)
+        manager.mark_upload_failed(job.id, str(exc), cancelled=cancel_event.is_set())
+        if isinstance(exc, HTTPException):
+            raise
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Falha no envio SFTP em streaming: {exc}",
         ) from exc
     finally:
-        await file.close()
+        manager.clear_cancel_event(job.id)
 
 
 @router.post("/{job_id}/start", response_model=JobPublic)

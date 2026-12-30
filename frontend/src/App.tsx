@@ -79,7 +79,8 @@ export default function App() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(0);
-  const [uploadPhase, setUploadPhase] = useState<"local" | "sftp">("local");
+  const [uploadSpeedMb, setUploadSpeedMb] = useState(0);
+  const [uploadSentBytes, setUploadSentBytes] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const uploadAbortRef = useRef<(() => void) | null>(null);
 
@@ -250,11 +251,13 @@ export default function App() {
     setRestoreError(null);
     setUploading(true);
     setUploadPercent(0);
-    setUploadPhase("local");
+    setUploadSpeedMb(0);
+    setUploadSentBytes(0);
 
-    const { promise, abort } = uploadBackupFile(selectedFile, (pct, phase) => {
-      setUploadPercent(pct);
-      setUploadPhase(phase);
+    const { promise, abort } = uploadBackupFile(selectedFile, (info) => {
+      setUploadPercent(info.percent);
+      setUploadSpeedMb(info.mbPerSec);
+      setUploadSentBytes(info.loadedBytes);
     });
     uploadAbortRef.current = abort;
 
@@ -413,9 +416,10 @@ export default function App() {
                     <div className="progress-fill" style={{ width: `${uploadPercent}%` }} />
                   </div>
                   <div className="hint">
-                    {uploadPhase === "local"
-                      ? `Transferindo arquivo (${uploadPercent}%)...`
-                      : "Finalizando envio SFTP para /db2/uploads no servidor Ubuntu..."}
+                    Enviando em streaming direto para /db2/uploads ({uploadPercent}% ·{" "}
+                    {formatBytes(uploadSentBytes)}
+                    {selectedFile ? ` / ${formatBytes(selectedFile.size)}` : ""} ·{" "}
+                    {uploadSpeedMb.toFixed(1)} MB/s)
                   </div>
                 </div>
               )}
