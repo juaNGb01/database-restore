@@ -139,6 +139,9 @@ export function uploadBackupFile(
 ): { promise: Promise<JobPublic>; abort: () => void } {
   const xhr = new XMLHttpRequest();
   const startedAt = performance.now();
+  let lastSampleTime = startedAt;
+  let lastSampleBytes = 0;
+  let lastMbPerSec = 0;
 
   const promise = new Promise<JobPublic>((resolve, reject) => {
     xhr.open("POST", "/api/jobs/upload");
@@ -147,14 +150,20 @@ export function uploadBackupFile(
 
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && ev.total > 0) {
-        const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
-        const mbPerSec = ev.loaded / (1024 * 1024) / elapsedSec;
+        const now = performance.now();
+        const deltaSec = (now - lastSampleTime) / 1000;
+        if (deltaSec >= 0.5) {
+          const deltaBytes = Math.max(0, ev.loaded - lastSampleBytes);
+          lastMbPerSec = deltaBytes / (1024 * 1024) / deltaSec;
+          lastSampleTime = now;
+          lastSampleBytes = ev.loaded;
+        }
         const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
         onProgress({
           percent: pct,
           loadedBytes: ev.loaded,
           totalBytes: ev.total,
-          mbPerSec,
+          mbPerSec: lastMbPerSec,
         });
       }
     };

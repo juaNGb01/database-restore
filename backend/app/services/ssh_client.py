@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import posixpath
 import shlex
+import socket
 import threading
 import time
 from dataclasses import dataclass
@@ -241,38 +242,16 @@ class ParamikoSSHBackend(BaseSSHBackend):
         self._settings = settings
 
     @staticmethod
-    def _open_fast_sftp(client: paramiko.SSHClient) -> paramiko.SFTPClient:
-        transport = client.get_transport()
-        if transport is None:
-            raise SSHOperationError("Transporte SSH indisponivel para abrir SFTP.")
-        transport.default_window_size = SFTP_WINDOW_SIZE
-        transport.default_max_packet_size = SFTP_MAX_PACKET_SIZE
-        transport.packetizer.REKEY_BYTES = 2**32
-        transport.packetizer.REKEY_PACKETS = 2**32
-        chan = transport.open_session(
-            window_size=SFTP_WINDOW_SIZE,
-            max_packet_size=SFTP_MAX_PACKET_SIZE,
-        )
-        chan.invoke_subsystem("sftp")
-        return paramiko.SFTPClient(chan)
-
-    def open_upload_session(
-        self,
-        profile: ConnectionProfile,
-        remote_final_path: str,
-    ) -> BaseUploadSession:
-        client = self._connect(profile)
+    def _create_tuned_socket(host: str, port: int, timeout: float = 15.0) -> socket.socket:
+        """Abre socket TCP com buffers de 4 MiB e TCP_NODELAY para evitar gargalo em VPN/alta latencia."""
+        sock = socket.create_connection((host, port), timeout=timeout)
         try:
-            sftp = self._open_fast_sftp(client)
-            return ParamikoUploadSession(
-                client=client,
-                sftp=sftp,
-                remote_final_path=remote_final_path,
-                uploads_dir=self._settings.uploads_dir,
-            )
-        except Exception as exc:
-            client.close()
-            raise SSHOperationError(f"Falha ao abrir sessao SFTP: {exc}") from exc
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        return sock
 
     def _connect(self, profile: ConnectionProfile) -> paramiko.SSHClient:
         if not profile.host:
@@ -287,14 +266,17 @@ class ParamikoSSHBackend(BaseSSHBackend):
         except SSHKeyLoadError as exc:
             raise SSHOperationError(str(exc)) from exc
 
+        sock: socket.socket | None = None
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         try:
+            sock = self._create_tuned_socket(profile.host, profile.port, timeout=15.0)
             client.connect(
                 hostname=profile.host,
                 port=profile.port,
                 username=profile.username,
                 pkey=pkey,
+                sock=sock,
                 timeout=15.0,
                 banner_timeout=15.0,
                 auth_timeout=15.0,
@@ -302,10 +284,33 @@ class ParamikoSSHBackend(BaseSSHBackend):
                 allow_agent=False,
             )
         except Exception as exc:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
             raise SSHOperationError(
                 f"Falha ao conectar via SSH em {profile.username}@{profile.host}:{profile.port}: {exc}"
             ) from exc
         return client
+
+    def open_upload_session(
+        self,
+        profile: ConnectionProfile,
+        remote_final_path: str,
+    ) -> BaseUploadSession:
+        client = self._connect(profile)
+        try:
+            sftp = client.open_sftp()
+            return ParamikoUploadSession(
+                client=client,
+                sftp=sftp,
+                remote_final_path=remote_final_path,
+                uploads_dir=self._settings.uploads_dir,
+            )
+        except Exception as exc:
+            client.close()
+            raise SSHOperationError(f"Falha ao abrir sessao SFTP: {exc}") from exc
 
     @staticmethod
     def _exec_simple(client: paramiko.SSHClient, cmd: str, timeout: float = 20.0) -> tuple[int, str, str]:
