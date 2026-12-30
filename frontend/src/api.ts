@@ -55,6 +55,16 @@ export interface ConnectionTestResponse {
   disk: SystemDiskResponse | null;
 }
 
+export interface DbCheckResponse {
+  db_name: string;
+  protected: boolean;
+  dir_exists: boolean;
+  catalog_exists: boolean;
+  catalog_checked: boolean;
+  exists: boolean;
+  message: string;
+}
+
 export interface JobPublic {
   id: string;
   db_name: string | null;
@@ -116,6 +126,12 @@ export async function testConnection(): Promise<ConnectionTestResponse> {
 
 export async function getProtectedDbs(): Promise<string[]> {
   return parseJson<string[]>(await fetch("/api/system/protected-dbs"));
+}
+
+export async function checkDbExists(dbName: string): Promise<DbCheckResponse> {
+  return parseJson<DbCheckResponse>(
+    await fetch(`/api/system/check-db?name=${encodeURIComponent(dbName)}`)
+  );
 }
 
 export async function listJobs(): Promise<JobPublic[]> {
@@ -205,12 +221,17 @@ export function uploadBackupFile(
 export async function startRestoreJob(
   jobId: string,
   dbName: string,
-  keepBackup: boolean
+  keepBackup: boolean,
+  overwrite = false
 ): Promise<JobPublic> {
   const res = await fetch(`/api/jobs/${jobId}/start`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ db_name: dbName, keep_backup: keepBackup }),
+    body: JSON.stringify({
+      db_name: dbName,
+      keep_backup: keepBackup,
+      overwrite,
+    }),
   });
   return parseJson<JobPublic>(res);
 }

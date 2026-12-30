@@ -1,8 +1,10 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelJob,
+  checkDbExists,
   ConnectionConfig,
   ConnectionTestResponse,
+  DbCheckResponse,
   deleteJob,
   getConnectionConfig,
   getHealth,
@@ -89,9 +91,12 @@ export default function App() {
   const [dbName, setDbName] = useState("");
   const [keepBackup, setKeepBackup] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [checkingDb, setCheckingDb] = useState(false);
+  const [dbCheckResult, setDbCheckResult] = useState<DbCheckResponse | null>(null);
   const [startingRestore, setStartingRestore] = useState(false);
   const [logLines, setLogLines] = useState<string[]>([]);
   const terminalRef = useRef<HTMLDivElement | null>(null);
+  const dbNameInputRef = useRef<HTMLInputElement | null>(null);
   const confirmDialogRef = useRef<HTMLDialogElement | null>(null);
 
   // Historico
@@ -274,15 +279,46 @@ export default function App() {
     }
   };
 
-  const handleConfirmRestore = async () => {
+  const handleRequestRestore = async () => {
+    if (!activeJob || !normalizedDb || dbValidationError) return;
+    setRestoreError(null);
+    setCheckingDb(true);
+    try {
+      const check = await checkDbExists(normalizedDb);
+      if (check.protected) {
+        setRestoreError(check.message);
+        return;
+      }
+      setDbCheckResult(check);
+      confirmDialogRef.current?.showModal();
+    } catch (err) {
+      setRestoreError(
+        err instanceof Error ? err.message : "Falha ao verificar se o banco ja existe no servidor."
+      );
+    } finally {
+      setCheckingDb(false);
+    }
+  };
+
+  const handleChangeDbName = () => {
+    confirmDialogRef.current?.close();
+    setDbCheckResult(null);
+    setTimeout(() => {
+      dbNameInputRef.current?.focus();
+      dbNameInputRef.current?.select();
+    }, 0);
+  };
+
+  const handleConfirmRestore = async (overwrite: boolean) => {
     confirmDialogRef.current?.close();
     if (!activeJob || !normalizedDb || dbValidationError) return;
 
     setRestoreError(null);
     setStartingRestore(true);
     try {
-      const running = await startRestoreJob(activeJob.id, normalizedDb, keepBackup);
+      const running = await startRestoreJob(activeJob.id, normalizedDb, keepBackup, overwrite);
       setActiveJob(running);
+      setDbCheckResult(null);
       await refreshHistory();
     } catch (err) {
       setRestoreError(err instanceof Error ? err.message : "Falha ao iniciar restore.");
@@ -321,7 +357,11 @@ export default function App() {
 
   const canConfigureRestore = activeJob?.status === "uploaded";
   const canStartRestore =
-    canConfigureRestore && Boolean(normalizedDb) && !dbValidationError && !startingRestore;
+    canConfigureRestore &&
+    Boolean(normalizedDb) &&
+    !dbValidationError &&
+    !checkingDb &&
+    !startingRestore;
 
   return (
     <div className="app-shell">
@@ -466,13 +506,17 @@ export default function App() {
               <div className="field">
                 <label htmlFor="db-name-input">Nome do banco de destino (ate 8 caracteres)</label>
                 <input
+                  ref={dbNameInputRef}
                   id="db-name-input"
                   type="text"
                   maxLength={8}
                   placeholder="Ex.: MUNIAO"
                   value={dbName}
                   disabled={!canConfigureRestore}
-                  onChange={(e) => setDbName(e.target.value.toUpperCase())}
+                  onChange={(e) => {
+                    setDbName(e.target.value.toUpperCase());
+                    setDbCheckResult(null);
+                  }}
                 />
                 {dbValidationError ? (
                   <span className="hint error">{dbValidationError}</span>
@@ -500,9 +544,13 @@ export default function App() {
                   type="button"
                   className="btn primary"
                   disabled={!canStartRestore}
-                  onClick={() => confirmDialogRef.current?.showModal()}
+                  onClick={() => void handleRequestRestore()}
                 >
-                  {startingRestore ? "Iniciando..." : "Iniciar Restore"}
+                  {checkingDb
+                    ? "Verificando banco..."
+                    : startingRestore
+                      ? "Iniciando..."
+                      : "Iniciar Restore"}
                 </button>
                 {activeJob?.status === "running" && (
                   <button type="button" className="btn danger" onClick={handleCancelActive}>
@@ -725,30 +773,70 @@ export default function App() {
       )}
 
       <dialog ref={confirmDialogRef} className="confirm-dialog">
-        <h3>Confirmar Restauracao</h3>
-        <p>
-          O banco <strong className="mono">{normalizedDb}</strong> sera restaurado a partir de{" "}
-          <strong className="mono">{activeJob?.backup_filename}</strong> no servidor{" "}
-          <strong>{connForm.host}</strong>. Caso o banco ja exista em{" "}
-          <span className="mono">/db2/DATABASES01/{normalizedDb}</span>, ele sera recriado
-          automaticamente (`--yes`).
-        </p>
-        <div className="actions">
-          <button
-            type="button"
-            className="btn primary"
-            onClick={() => void handleConfirmRestore()}
-          >
-            Confirmar e Restaurar
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => confirmDialogRef.current?.close()}
-          >
-            Cancelar
-          </button>
-        </div>
+        {dbCheckResult?.exists ? (
+          <>
+            <h3>Banco ja existente: {normalizedDb}</h3>
+            <div className="alert err" style={{ marginBottom: 12 }}>
+              <strong>Atencao:</strong> {dbCheckResult.message}
+            </div>
+            <p>
+              Voce pode <strong>alterar o nome do banco</strong> para preservar o ambiente atual, ou{" "}
+              <strong>deletar o banco antigo e restaurar por cima</strong> a partir de{" "}
+              <strong className="mono">{activeJob?.backup_filename}</strong>.
+            </p>
+            <div className="actions">
+              <button type="button" className="btn primary" onClick={handleChangeDbName}>
+                Alterar Nome do Banco
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => void handleConfirmRestore(true)}
+              >
+                Deletar Antigo e Restaurar ({normalizedDb})
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => confirmDialogRef.current?.close()}
+              >
+                Cancelar
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <h3>Confirmar Restauracao</h3>
+            <p>
+              O banco <strong className="mono">{normalizedDb}</strong> sera restaurado a partir de{" "}
+              <strong className="mono">{activeJob?.backup_filename}</strong> no servidor{" "}
+              <strong>{connForm.host}</strong>.
+            </p>
+            {dbCheckResult && !dbCheckResult.catalog_checked && (
+              <div className="alert info" style={{ marginBottom: 12 }}>
+                Verificacao realizada pela pasta <span className="mono">/db2/DATABASES01</span>{" "}
+                (atualize <span className="mono">script_restore.sh</span> no servidor para validar
+                tambem o catalogo DB2).
+              </div>
+            )}
+            <div className="actions">
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => void handleConfirmRestore(false)}
+              >
+                Confirmar e Restaurar
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => confirmDialogRef.current?.close()}
+              >
+                Cancelar
+              </button>
+            </div>
+          </>
+        )}
       </dialog>
     </div>
   );

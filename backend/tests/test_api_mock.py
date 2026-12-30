@@ -125,3 +125,46 @@ def test_upload_and_restore_full_flow_mock(tmp_path: Path) -> None:
 
         deleted = client.delete(f"/api/jobs/{job_id}")
         assert deleted.status_code == 204
+
+
+def test_existing_db_check_and_overwrite_guard(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        # 1. Pre-checagem identifica banco existente (TESTEX no mock) e banco novo (NOVODB)
+        chk_ex = client.get("/api/system/check-db", params={"name": "testex"})
+        assert chk_ex.status_code == 200
+        assert chk_ex.json()["exists"] is True
+        assert chk_ex.json()["dir_exists"] is True
+        assert chk_ex.json()["catalog_exists"] is True
+
+        chk_new = client.get("/api/system/check-db", params={"name": "novodb"})
+        assert chk_new.status_code == 200
+        assert chk_new.json()["exists"] is False
+
+        # 2. Upload de backup para testar o bloqueio sem overwrite
+        up = client.post(
+            "/api/jobs/upload",
+            content=b"0" * 2048,
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Filename": "TESTEX.0.db2inst1.DBPART000.20261230120000.001",
+            },
+        )
+        assert up.status_code == 201
+        job_id = up.json()["id"]
+
+        # 3. Sem overwrite=True, o backend BLOQUEIA com 409 Conflict
+        blocked = client.post(
+            f"/api/jobs/{job_id}/start",
+            json={"db_name": "TESTEX", "keep_backup": False, "overwrite": False},
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["detail"]["code"] == "db_already_exists"
+
+        # 4. Com overwrite=True, o restore e liberado
+        allowed = client.post(
+            f"/api/jobs/{job_id}/start",
+            json={"db_name": "TESTEX", "keep_backup": False, "overwrite": True},
+        )
+        assert allowed.status_code == 200
+        assert allowed.json()["status"] == "running"
+

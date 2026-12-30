@@ -67,9 +67,20 @@ class ConnectionTestResponse(BaseModel):
     disk: SystemDiskResponse | None = None
 
 
+class DbCheckResponse(BaseModel):
+    db_name: str
+    protected: bool = False
+    dir_exists: bool = False
+    catalog_exists: bool = False
+    catalog_checked: bool = False
+    exists: bool = False
+    message: str
+
+
 class JobStartRequest(BaseModel):
     db_name: str = Field(..., min_length=1, max_length=8)
     keep_backup: bool = False
+    overwrite: bool = False
 
     @field_validator("db_name")
     @classmethod

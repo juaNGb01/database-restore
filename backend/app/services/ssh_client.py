@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
 import shlex
 import socket
 import threading
@@ -17,6 +18,7 @@ from app.schemas import (
     ConnectionConfigPublic,
     ConnectionConfigUpdate,
     ConnectionTestResponse,
+    DbCheckResponse,
     DiskUsageInfo,
     SystemDiskResponse,
 )
@@ -26,6 +28,41 @@ GIB = 1024**3
 DEFAULT_PROTECTED_DBS: frozenset[str] = frozenset(
     {"SAMPLE", "TOOLSDB", "ADMIN", "SYSIBM", "PROD"}
 )
+DB_CHECK_LINE_RE = re.compile(
+    r"DB_CHECK\s+db=(\S+)\s+protected=([01])\s+dir_exists=([01])\s+catalog_exists=([01])"
+)
+
+
+def build_db_check_response(
+    *,
+    db_name: str,
+    databases_dir: str,
+    protected: bool,
+    dir_exists: bool,
+    catalog_exists: bool,
+    catalog_checked: bool,
+) -> DbCheckResponse:
+    exists = dir_exists or catalog_exists
+    target_dir = posixpath.join(databases_dir, db_name)
+    if protected:
+        msg = f"O banco '{db_name}' esta na lista de bancos protegidos e nao pode ser sobrescrito."
+    elif dir_exists and catalog_exists:
+        msg = f"Pasta {target_dir} e banco '{db_name}' no catalogo DB2 ja existem."
+    elif dir_exists:
+        msg = f"Pasta {target_dir} ja existe no servidor."
+    elif catalog_exists:
+        msg = f"Banco '{db_name}' ja existe no catalogo DB2."
+    else:
+        msg = f"Banco '{db_name}' disponivel para restauracao."
+    return DbCheckResponse(
+        db_name=db_name,
+        protected=protected,
+        dir_exists=dir_exists,
+        catalog_exists=catalog_exists,
+        catalog_checked=catalog_checked,
+        exists=exists,
+        message=msg,
+    )
 
 
 @dataclass
@@ -135,6 +172,9 @@ class BaseSSHBackend:
         raise NotImplementedError
 
     def get_protected_dbs(self, profile: ConnectionProfile) -> set[str]:
+        raise NotImplementedError
+
+    def check_db_exists(self, profile: ConnectionProfile, db_name: str) -> DbCheckResponse:
         raise NotImplementedError
 
     def open_upload_session(
@@ -438,6 +478,55 @@ class ParamikoSSHBackend(BaseSSHBackend):
             client.close()
         return protected
 
+    def check_db_exists(self, profile: ConnectionProfile, db_name: str) -> DbCheckResponse:
+        normalized = db_name.strip().upper()
+        client = self._connect(profile)
+        try:
+            # 1) Tenta a validacao completa do proprio script_restore.sh (--check-db):
+            # verifica pasta + catalogo DB2 (db2 list db directory) + protected_dbs.conf como db2inst1
+            check_cmd = (
+                f"sudo -n -u {shlex.quote(self._settings.db2_user)} "
+                f"{shlex.quote(self._settings.script_path)} --check-db {shlex.quote(normalized)}"
+            )
+            rc, out, _ = self._exec_simple(client, check_cmd)
+            if rc == 0:
+                match = DB_CHECK_LINE_RE.search(out)
+                if match:
+                    return build_db_check_response(
+                        db_name=normalized,
+                        databases_dir=self._settings.databases_dir,
+                        protected=match.group(2) == "1",
+                        dir_exists=match.group(3) == "1",
+                        catalog_exists=match.group(4) == "1",
+                        catalog_checked=True,
+                    )
+
+            # 2) Fallback automatico caso o script no servidor ainda nao tenha --check-db:
+            # checa pasta em /db2/DATABASES01/<DB> e lista de protegidos diretamente
+            target_dir = posixpath.join(self._settings.databases_dir, normalized)
+            rc_dir, _, _ = self._exec_simple(client, f"test -d {shlex.quote(target_dir)}")
+            dir_exists = rc_dir == 0
+
+            protected_set = set(DEFAULT_PROTECTED_DBS)
+            conf_q = shlex.quote(self._settings.protected_dbs_file)
+            rc_conf, out_conf, _ = self._exec_simple(client, f"cat {conf_q} 2>/dev/null")
+            if rc_conf == 0 and out_conf:
+                for raw_line in out_conf.splitlines():
+                    cleaned = raw_line.split("#", 1)[0].strip().upper()
+                    if cleaned:
+                        protected_set.add(cleaned)
+
+            return build_db_check_response(
+                db_name=normalized,
+                databases_dir=self._settings.databases_dir,
+                protected=normalized in protected_set,
+                dir_exists=dir_exists,
+                catalog_exists=False,
+                catalog_checked=False,
+            )
+        finally:
+            client.close()
+
     def upload_backup(
         self,
         profile: ConnectionProfile,
@@ -600,6 +689,20 @@ class MockSSHBackend(BaseSSHBackend):
 
     def get_protected_dbs(self, profile: ConnectionProfile) -> set[str]:
         return set(DEFAULT_PROTECTED_DBS)
+
+    def check_db_exists(self, profile: ConnectionProfile, db_name: str) -> DbCheckResponse:
+        normalized = db_name.strip().upper()
+        is_prot = normalized in DEFAULT_PROTECTED_DBS
+        # Em modo simulado, 'TESTEX' simula um banco ja existente (pasta + catalogo) para testes
+        simulated_existing = normalized == "TESTEX"
+        return build_db_check_response(
+            db_name=normalized,
+            databases_dir=self._settings.databases_dir,
+            protected=is_prot,
+            dir_exists=simulated_existing,
+            catalog_exists=simulated_existing,
+            catalog_checked=True,
+        )
 
     def upload_backup(
         self,

@@ -13,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from app.schemas import JobPublic, JobStartRequest, SAFE_BACKUP_FILENAME
-from app.services.job_manager import JobManager
+from app.services.job_manager import DatabaseExistsError, JobManager
 from app.services.ssh_client import GIB, SSHOperationError
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -193,11 +193,21 @@ async def start_restore(
             job_id,
             body.db_name,
             body.keep_backup,
+            body.overwrite,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except DatabaseExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "db_already_exists",
+                "message": exc.check.message,
+                "check": exc.check.model_dump(),
+            },
+        ) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except SSHOperationError as exc:

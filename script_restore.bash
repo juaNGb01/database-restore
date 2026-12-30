@@ -33,6 +33,7 @@ DEFAULT_PROTECTED_DBS=("SAMPLE" "TOOLSDB" "ADMIN" "SYSIBM" "PROD")
 # Variaveis preenchidas via argumentos CLI ou prompts interativos
 NEW_DB=""
 BACKUP_ARG=""
+CHECK_DB=""
 NON_INTERACTIVE=0
 GENERATE_ONLY=0
 KEEP_BACKUP=0
@@ -125,6 +126,7 @@ Opcoes:
   -y, --yes              Modo nao-interativo (confirma prompts automaticamente)
       --generate-only    Para apos gerar o redirect.clt (util para ajuste externo)
       --keep-backup      Mantem o arquivo .001 na area de staging apos o restore
+      --check-db <NOME>  Verifica apenas se o banco e protegido ou ja existe (pasta/catalogo)
   -h, --help             Exibe esta ajuda
 EOF
 }
@@ -156,6 +158,11 @@ while [[ $# -gt 0 ]]; do
       KEEP_BACKUP=1
       shift
       ;;
+    --check-db)
+      [[ -n "${2:-}" ]] || { echo "ERRO: --check-db exige um nome de banco."; exit 1; }
+      CHECK_DB="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -167,6 +174,23 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Modo somente-leitura para pre-validacao pela aplicacao (pasta + catalogo DB2 + protegidos)
+if [ -n "$CHECK_DB" ]; then
+  CHECK_DB="${CHECK_DB^^}"
+  if ! [[ "$CHECK_DB" =~ ^[A-Z0-9_]{1,8}$ ]]; then
+    echo "ERRO: Nome invalido (use A-Z, 0-9, _ com ate 8 caracteres)."
+    exit 1
+  fi
+  PROT=0
+  DIR_EX=0
+  CAT_EX=0
+  is_protected_db "$CHECK_DB" && PROT=1
+  [ -d "$BASE/$CHECK_DB" ] && DIR_EX=1
+  db_exists_in_catalog "$CHECK_DB" && CAT_EX=1
+  printf 'DB_CHECK db=%s protected=%d dir_exists=%d catalog_exists=%d\n' "$CHECK_DB" "$PROT" "$DIR_EX" "$CAT_EX"
+  exit 0
+fi
 
 # ------------------------------------------------------------------------------
 # ETAPA 2: DEFINICAO E VALIDACAO DO NOME DO BANCO DE DESTINO

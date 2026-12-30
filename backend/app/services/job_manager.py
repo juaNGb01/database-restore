@@ -10,8 +10,16 @@ from typing import Any, AsyncIterator, BinaryIO
 
 from app.config import Settings
 from app.database import get_connection, utc_now_iso
-from app.schemas import JobPublic
+from app.schemas import DbCheckResponse, JobPublic
 from app.services.ssh_client import BaseSSHBackend, ConnectionStore, GIB, SSHOperationError
+
+
+class DatabaseExistsError(RuntimeError):
+    """Lancada quando o banco de destino ja existe e overwrite=False."""
+
+    def __init__(self, check: DbCheckResponse) -> None:
+        super().__init__(check.message)
+        self.check = check
 
 LOG_PATH_REGEX = re.compile(r"^Log da execucao:\s*(.+)$")
 
@@ -215,14 +223,20 @@ class JobManager:
         finally:
             self.clear_cancel_event(job_id)
 
-    def start_restore(self, job_id: str, db_name: str, keep_backup: bool) -> JobPublic:
+    def start_restore(
+        self,
+        job_id: str,
+        db_name: str,
+        keep_backup: bool,
+        overwrite: bool = False,
+    ) -> JobPublic:
         profile = self._conn_store.get_profile()
 
-        protected = self._ssh.get_protected_dbs(profile)
-        if db_name in protected:
-            raise ValueError(
-                f"O banco '{db_name}' esta na lista de bancos protegidos e nao pode ser sobrescrito."
-            )
+        db_check = self._ssh.check_db_exists(profile, db_name)
+        if db_check.protected:
+            raise ValueError(db_check.message)
+        if db_check.exists and not overwrite:
+            raise DatabaseExistsError(db_check)
 
         with get_connection(self._settings.db_path) as conn:
             row = conn.execute("SELECT * FROM restore_jobs WHERE id = ?", (job_id,)).fetchone()
