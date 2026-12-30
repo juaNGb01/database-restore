@@ -301,6 +301,21 @@ LOG_FILE="$LOG_DIR/restore_${NEW_DB}_$(date +%Y%m%d_%H%M%S).log"
 exec > >(tee -a "$LOG_FILE") 2>&1
 echo "Log da execucao: $LOG_FILE"
 
+# Encerra processos filhos e limpa estado pendente caso o restore seja cancelado (SIGINT/SIGTERM/SIGHUP)
+cleanup_on_cancel() {
+  trap - INT TERM HUP
+  echo ""
+  echo "=================================================================="
+  echo "OPERACAO CANCELADA (sinal recebido). Encerrando processos filhos..."
+  echo "=================================================================="
+  pkill -TERM -P $$ 2>/dev/null || true
+  if [ -n "${OLD_BKP_NAME:-}" ] && [ -n "${NEW_DB:-}" ]; then
+    db2 "restore db $OLD_BKP_NAME abort" >/dev/null 2>&1 || true
+  fi
+  exit 130
+}
+trap cleanup_on_cancel INT TERM HUP
+
 # Diretorios de destino derivados do nome final do banco
 DB_DIR="$BASE/$NEW_DB"
 DB_DIR_LOG_EXTRACT="$DB_DIR/LOGS/LOG_EXTRACT"

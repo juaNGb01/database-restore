@@ -18,6 +18,7 @@ backend/data/
 # Frontend (React + Vite)
 frontend/node_modules/
 frontend/dist/
+frontend/.vite/
 frontend/.env
 *.tsbuildinfo
 

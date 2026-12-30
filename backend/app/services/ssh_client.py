@@ -585,15 +585,23 @@ class ParamikoSSHBackend(BaseSSHBackend):
                 raise SSHOperationError("Transporte SSH indisponivel.")
 
             channel = transport.open_session()
+            # Aloca PTY para que Ctrl+C (\x03 / SIGINT) e o fechamento (SIGHUP)
+            # sejam propagados pelo sudo ao script_restore.sh e processos filhos DB2.
+            channel.get_pty(term="dumb", width=200, height=50)
             channel.set_combine_stderr(True)
             channel.exec_command(cmd)
 
             buffer = ""
+            cancel_sent_at: float | None = None
             while True:
-                if cancel_event.is_set():
-                    on_line("[UI] Cancelamento solicitado — encerrando sessao SSH...")
-                    channel.close()
-                    return 130
+                if cancel_event.is_set() and cancel_sent_at is None:
+                    cancel_sent_at = time.monotonic()
+                    on_line("[UI] Cancelamento solicitado — enviando SIGINT (Ctrl+C) ao processo remoto...")
+                    try:
+                        channel.send("\x03")
+                    except Exception:
+                        channel.close()
+                        return 130
 
                 if channel.recv_ready():
                     data = channel.recv(4096).decode("utf-8", errors="replace")
@@ -613,6 +621,14 @@ class ParamikoSSHBackend(BaseSSHBackend):
                             on_line(rem.rstrip("\r"))
                     return channel.recv_exit_status()
                 else:
+                    if cancel_sent_at is not None and (time.monotonic() - cancel_sent_at) >= 5.0:
+                        on_line("[UI] Processo remoto nao encerrou em 5s — encerrando canal SSH (SIGHUP)...")
+                        try:
+                            channel.send("\x03")
+                        except Exception:
+                            pass
+                        channel.close()
+                        return 130
                     time.sleep(0.1)
         finally:
             client.close()
