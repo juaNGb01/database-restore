@@ -34,7 +34,7 @@ STAGE_RULES: tuple[tuple[str, str], ...] = (
     ("Restauracao via redirect concluida", "Restore concluido"),
     ("Rollforward", "Executando rollforward"),
     ("Backup OFFLINE", "Backup OFFLINE (sem rollforward)"),
-    ("Reduzir todo o banco", "Aplicando ajustes pos-restore"),
+    ("Reduzir todo o banco", "Reduzindo memoria do banco"),
     ("Backup removido do staging", "Limpando staging"),
     ("Backup mantido na area de staging", "Finalizado (backup mantido)"),
 )

@@ -590,7 +590,18 @@ while true; do
 done
 
 # ------------------------------------------------------------------------------
-# ETAPA 11: ROLLFORWARD (APENAS BACKUPS ONLINE)
+# ETAPA 11: REDUCAO DE MEMORIA DO BANCO (PRE-ROLLFORWARD)
+# Reduz parametros de memoria antes do rollforward para evitar SQL1643C quando
+# o backup vem de um ambiente com DATABASE_MEMORY maior que a instancia local.
+# ------------------------------------------------------------------------------
+echo "------------------------------------------------------------------"
+echo ">> Reduzir todo o banco no minimo (pre-rollforward)"
+echo "------------------------------------------------------------------"
+
+db2 "update db cfg for $NEW_DB using DATABASE_MEMORY 100000 automatic PCKCACHESZ 50000 UTIL_HEAP_SZ 5000 LOCKLIST 5000 SHEAPTHRES_SHR 10000 SORTHEAP 5000 CATALOGCACHE_SZ 8000"
+
+# ------------------------------------------------------------------------------
+# ETAPA 12: ROLLFORWARD (APENAS BACKUPS ONLINE)
 # Aplica os logs extraidos em LOGS/LOG_EXTRACT. Em caso de erro (RC >= 4),
 # encerra preservando o arquivo .001 no staging.
 # ------------------------------------------------------------------------------
@@ -613,22 +624,16 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# ETAPA 12: POS-RESTAURACAO (LOG ARCHIVE E MEMORIA PARA AMBIENTE DE TESTE)
-# Desativa arquivamento de logs e reduz parametros de memoria do banco.
+# ETAPA 13: POS-RESTAURACAO (DESATIVACAO DE LOG ARCHIVE PARA TESTE)
+# Desativa arquivamento de logs apos o rollforward concluido.
 # ------------------------------------------------------------------------------
 db2 "update db cfg for $NEW_DB using LOGARCHCOMPR2 OFF"
 db2 "update db cfg for $NEW_DB using LOGARCHMETH2 OFF"
 db2 "update db cfg for $NEW_DB using LOGARCHCOMPR1 OFF"
 db2 "update db cfg for $NEW_DB using LOGARCHMETH1 OFF"
 
-echo "------------------------------------------------------------------"
-echo ">> Reduzir todo o banco no minimo"
-echo "------------------------------------------------------------------"
-
-db2 "update db cfg for $NEW_DB using DATABASE_MEMORY 100000 automatic PCKCACHESZ 50000 UTIL_HEAP_SZ 5000 LOCKLIST 5000 SHEAPTHRES_SHR 10000 SORTHEAP 5000 CATALOGCACHE_SZ 8000"
-
 # ------------------------------------------------------------------------------
-# ETAPA 13: LIMPEZA SEGURA DO BACKUP NA AREA DE STAGING
+# ETAPA 14: LIMPEZA SEGURA DO BACKUP NA AREA DE STAGING
 # Remove somente o arquivo .001 utilizado apos sucesso total (ou mantem se
 # --keep-backup estiver ativo ou o usuario optar por manter no modo interativo).
 # ------------------------------------------------------------------------------
