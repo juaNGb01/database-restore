@@ -276,6 +276,12 @@ body {
   cursor: not-allowed;
 }
 
+.btn.btn-sm {
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  border-radius: 999px;
+}
+
 .btn.primary {
   background: var(--primary);
   border-color: var(--primary);

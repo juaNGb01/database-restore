@@ -10,11 +10,13 @@ import {
   getHealth,
   getJob,
   getProtectedDbs,
+  getSystemDisk,
   HealthResponse,
   JobPublic,
   listJobs,
   saveConnectionConfig,
   startRestoreJob,
+  SystemDiskResponse,
   testConnection,
   uploadBackupFile,
 } from "./api";
@@ -57,6 +59,8 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("restore");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [connStatus, setConnStatus] = useState<ConnectionTestResponse | null>(null);
+  const [diskInfo, setDiskInfo] = useState<SystemDiskResponse | null>(null);
+  const [diskRefreshing, setDiskRefreshing] = useState(false);
   const [protectedDbs, setProtectedDbs] = useState<string[]>([
     "ADMIN",
     "PROD",
@@ -113,6 +117,18 @@ export default function App() {
     }
   };
 
+  const refreshDisk = async () => {
+    setDiskRefreshing(true);
+    try {
+      const disk = await getSystemDisk();
+      setDiskInfo(disk);
+    } catch {
+      // ignora silenciosamente caso ainda nao haja conexao SSH valida
+    } finally {
+      setDiskRefreshing(false);
+    }
+  };
+
   useEffect(() => {
     void (async () => {
       try {
@@ -123,6 +139,7 @@ export default function App() {
         if (h.mock_mode) {
           const t = await testConnection();
           setConnStatus(t);
+          if (t.disk) setDiskInfo(t.disk);
           setProtectedDbs(await getProtectedDbs());
         }
       } catch {
@@ -174,7 +191,7 @@ export default function App() {
       } catch {
         // ignora
       }
-      await refreshHistory();
+      await Promise.all([refreshHistory(), refreshDisk()]);
     });
 
     es.onerror = () => {
@@ -229,6 +246,7 @@ export default function App() {
     try {
       const res = await testConnection();
       setConnStatus(res);
+      if (res.disk) setDiskInfo(res.disk);
       setConnFeedback({ ok: res.ok, text: res.message });
       if (res.ok) {
         setProtectedDbs(await getProtectedDbs());
@@ -270,7 +288,7 @@ export default function App() {
       const job = await promise;
       setActiveJob(job);
       setLogLines([]);
-      await refreshHistory();
+      await Promise.all([refreshHistory(), refreshDisk()]);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Erro no upload.");
     } finally {
@@ -381,16 +399,25 @@ export default function App() {
           ) : (
             <span className="badge warn">Conexao nao testada</span>
           )}
-          {connStatus?.disk?.uploads.exists && (
+          {diskInfo?.uploads.exists && (
             <span className="badge">
-              /db2/uploads: {connStatus.disk.uploads.free_gb.toFixed(1)} GiB livres
+              /db2/uploads: {diskInfo.uploads.free_gb.toFixed(1)} GiB livres
             </span>
           )}
-          {connStatus?.disk?.databases.exists && (
+          {diskInfo?.databases.exists && (
             <span className="badge">
-              /db2/DATABASES01: {connStatus.disk.databases.free_gb.toFixed(1)} GiB livres
+              /db2/DATABASES01: {diskInfo.databases.free_gb.toFixed(1)} GiB livres
             </span>
           )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={diskRefreshing}
+            title="Atualizar espaco livre em disco no servidor"
+            onClick={() => void refreshDisk()}
+          >
+            {diskRefreshing ? "Atualizando..." : "↻ Disco"}
+          </button>
         </div>
       </header>
 

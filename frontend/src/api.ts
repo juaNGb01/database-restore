@@ -124,6 +124,10 @@ export async function testConnection(): Promise<ConnectionTestResponse> {
   return parseJson<ConnectionTestResponse>(res);
 }
 
+export async function getSystemDisk(): Promise<SystemDiskResponse> {
+  return parseJson<SystemDiskResponse>(await fetch("/api/system/disk"));
+}
+
 export async function getProtectedDbs(): Promise<string[]> {
   return parseJson<string[]>(await fetch("/api/system/protected-dbs"));
 }
